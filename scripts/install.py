@@ -66,6 +66,11 @@ _LEGACY_SHIP_GUIDE_HASHES = {
     ".agents/skills/omc-review/SKILL.md": "15ab326935972b5bf308951260e58165000c5535e3eddd36d940b36457028d48",
     ".agents/skills/omc-status/SKILL.md": "70a4afc2e5d9ba85f9a3387440cfb19547c9ce4de555f034fbdfcc5dd7c6cba2",
 }
+# Some existing installations likewise retained these exact original scripts.
+_LEGACY_SHIP_SCRIPT_HASHES = {
+    "scripts/omc_role_suggest.py": "b058b8b5e527844855b977efdcdf606b3d19d96b77c8a00abaf6db4ad4b4b524",
+    "scripts/omc_skill_check.py": "57613acfbe7a4c2fd4355ee18527c9fc5573812502569c8259b280f9d1f7e6ed",
+}
 _PR_CREATE_SKILL = Path(".agents/skills/pr-create")
 _OMC_SHIP_SKILL = Path(".agents/skills/omc-ship")
 _INSTALL_POLICY_ROOT: Path | None = None
@@ -255,19 +260,20 @@ def _build_install_manifest(source_kit: Path, target: Path) -> dict[str, dict[st
                 and entry.get("ownership") == "preserved"
             )
             preserved_retired_hub = preserved and rel == _RETIRED_HUB_RULE
-            legacy_guide = (
+            legacy_hash = _LEGACY_SHIP_GUIDE_HASHES.get(rel) or _LEGACY_SHIP_SCRIPT_HASHES.get(rel)
+            legacy_refresh = (
                 preserved
+                and legacy_hash is not None
                 and receipt.get("target") == str(target.resolve())
-                and rel in _LEGACY_SHIP_GUIDE_HASHES
                 and entry.get("status") == "preserved"
-                and entry.get("target_sha256") == _LEGACY_SHIP_GUIDE_HASHES[rel]
+                and entry.get("target_sha256") == legacy_hash
             )
             if (
                 not isinstance(entry, dict)
                 or (entry.get("policy") not in {
                     "managed_exact",
                     "managed_generated",
-                } and not (preserved_retired_hub or legacy_guide))
+                } and not (preserved_retired_hub or legacy_refresh))
                 or not _is_bounded_previous_managed_path(rel)
                 or rel_path.is_absolute()
                 or ".." in rel_path.parts
@@ -289,7 +295,7 @@ def _build_install_manifest(source_kit: Path, target: Path) -> dict[str, dict[st
                 ),
                 "previously_managed": True,
                 "ownership": str(entry.get("ownership", "")),
-                "legacy_guide": legacy_guide,
+                "legacy_refresh": legacy_refresh,
                 "previous_receipt_schema_version": receipt.get("schema_version"),
                 "previous_target_sha256": str(entry.get("target_sha256", "")),
                 "setup_created": entry.get("setup_created") is True,
@@ -686,7 +692,7 @@ def _refresh_receipt_verified_file(
     receipted = entry.get("policy") == "managed_exact" and ownership == "exclusive_managed"
     installed_stat = dst.stat()
     if (
-        not (receipted or entry.get("legacy_guide"))
+        not (receipted or entry.get("legacy_refresh"))
         or not previous_hash
         or installed_stat.st_nlink != 1
         or _sha256_file(dst) != previous_hash

@@ -331,6 +331,41 @@ class TestSkillTemplateSsot(unittest.TestCase):
                 self.assertEqual((target / unchanged).stat().st_mtime_ns, unchanged_mtime)
                 self.assertEqual(entries[unchanged]["policy"], "managed_exact")
 
+    def test_normal_reinstall_refreshes_untouched_legacy_ship_scripts(self):
+        root = Path(__file__).resolve().parent.parent
+        files = ("scripts/omc_role_suggest.py", "scripts/omc_skill_check.py")
+        previous = b"# Old OMC deployment helper\n"
+        digest = hashlib.sha256(previous).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve()
+            receipt_path = target / ".omc/install-receipt.json"
+            command = [sys.executable, "-B", str(root / "scripts/install.py"), "--target", str(target)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            receipt = json.loads(receipt_path.read_text())
+            for name in files:
+                (target / name).write_bytes(previous)
+                receipt["entries"][name].update(
+                    policy="preserve", ownership="preserved", status="preserved",
+                    source_sha256="", target_sha256=digest,
+                )
+            local = previous + b"# Project change\n"
+            (target / files[1]).write_bytes(local)
+            receipt_path.write_text(json.dumps(receipt))
+
+            with (
+                patch.object(_install, "_LEGACY_SHIP_SCRIPT_HASHES", dict.fromkeys(files, digest)),
+                patch.object(sys, "argv", command[2:]),
+                patch.object(_install, "_INSTALL_POLICY_ROOT"),
+                patch.object(_install, "_INSTALL_POLICY_MANIFEST"),
+            ):
+                self.assertEqual(_install.main(), 0)
+            entries = json.loads(receipt_path.read_text())["entries"]
+            self.assertEqual((target / files[0]).read_bytes(), (root / files[0]).read_bytes())
+            self.assertEqual(entries[files[0]]["policy"], "managed_exact")
+            self.assertEqual((target / files[1]).read_bytes(), local)
+            self.assertEqual(entries[files[1]]["policy"], "preserve")
+
     def test_non_force_refreshes_verified_quickstart_and_preserves_local_edit(self):
         root = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as tmp:
