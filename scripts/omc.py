@@ -575,6 +575,7 @@ def main() -> int:
     state_status.add_argument("--target", type=Path, default=Path.cwd(), help="Target repository root.")
     state_status.add_argument("--resume", action="store_true", help="Show WIP, ledger and Git status together, read-only.")
     state_status.add_argument("--superpowers-ledger", type=Path, help="Explicit Superpowers progress.md path within the repository.")
+    state_status.add_argument("--expected-plan", type=Path, help="Expected plan path, relative to --target or absolute.")
 
     state_complete = state_sub.add_parser("complete", help="Record a verified receipt for the latest commit.")
     state_complete.add_argument("--target", type=Path, default=Path.cwd(), help="Target repository root.")
@@ -1196,6 +1197,8 @@ def main() -> int:
                 forwarded.append("--resume")
             if args.superpowers_ledger is not None:
                 forwarded.append("--superpowers-ledger=" + str(args.superpowers_ledger))
+            if args.expected_plan is not None:
+                forwarded.append("--expected-plan=" + str(args.expected_plan))
             return _run_script(state_script, forwarded)
         if args.state_command == "complete":
             return _run_script(state_script, ["complete", "--target", str(args.target)])

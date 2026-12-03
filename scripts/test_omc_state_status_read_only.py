@@ -470,3 +470,80 @@ def test_resume_reports_merge_conflicts_separately_from_ordinary_changes(tmp_pat
     assert "Git 변경: staged 0 / unstaged 0 / 양쪽 0 / untracked 0" in result.stdout
     assert "미해결 병합 충돌: 1" in result.stdout
     assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize(("case", "plan_status", "history_status", "code"), [
+    ("display_only", None, "INCLUDED", 0),
+    ("same_plan", "MATCH", "INCLUDED", 0),
+    ("absolute_expected", "MATCH", "INCLUDED", 0),
+    ("external_absolute", "MATCH", "INCLUDED", 0),
+    ("different_plan", "MISMATCH", "INCLUDED", 1),
+    ("different_plan_on_other_branch", "MISMATCH", "NOT_INCLUDED", 1),
+    ("different_plan_without_completion", "MISMATCH", "UNKNOWN", 2),
+    ("invalid_header", "UNKNOWN", "UNKNOWN", 2),
+    ("missing_ledger", "UNKNOWN", "UNKNOWN", 2),
+])
+def test_resume_checks_plan_identity_independently_of_commit_history(
+    tmp_path, case, plan_status, history_status, code,
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    init_git(repo)
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.invalid")
+    git(repo, "commit", "--allow-empty", "-qm", "baseline")
+    base = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "commit", "--allow-empty", "-qm", "another task")
+    end = git(repo, "rev-parse", "HEAD").stdout.strip()
+    if case == "different_plan_on_other_branch":
+        git(repo, "checkout", "--quiet", "--detach", base)
+
+    recorded = "docs/alpha/plan name.md"
+    expected = recorded
+    if case == "absolute_expected":
+        expected = str(repo.resolve() / "docs/alpha/../alpha/plan name.md")
+    elif case == "external_absolute":
+        recorded = str(tmp_path.resolve() / "external/plan name.md")
+        expected = "../external/plan name.md"
+    elif case.startswith("different_plan"):
+        expected = "docs/beta/plan name.md"
+
+    ledger = repo / "progress.md"
+    if case != "missing_ledger":
+        header = "bad ledger header" if case == "invalid_header" else f"# SDD ledger — plan: {recorded}"
+        lines = [header]
+        if case != "different_plan_without_completion":
+            lines.append(f"Task 1: complete (commits {base}..{end}, tests: pytest)")
+        ledger.write_text("\n".join(lines) + "\n")
+
+    args = [] if case == "display_only" else ["--expected-plan", expected]
+    before = snapshot(repo)
+    result = subprocess.run(
+        [sys.executable, str(CLI), "state", "status", "--target", str(repo), "--resume",
+         "--superpowers-ledger", ledger.name, *args], cwd=repo, capture_output=True, text=True,
+    )
+
+    assert result.returncode == code, result.stderr
+    recorded_label = "확인 불가" if case in ("invalid_header", "missing_ledger") else json.dumps(recorded)
+    assert f"원장 계획: {recorded_label}" in result.stdout
+    assert f"Superpowers 원장: {history_status}" in result.stdout
+    if plan_status is None:
+        assert "계획 경로 일치:" not in result.stdout
+    else:
+        assert f"기대 계획: {json.dumps(expected)}" in result.stdout
+        assert f"계획 경로 일치: {plan_status}" in result.stdout
+    assert snapshot(repo) == before
+
+
+@pytest.mark.parametrize("args", [["--resume"], ["--superpowers-ledger", "progress.md"]])
+def test_expected_plan_requires_resume_and_ledger(tmp_path, args):
+    before = snapshot(tmp_path)
+    result = subprocess.run(
+        [sys.executable, str(CLI), "state", "status", "--target", str(tmp_path),
+         "--expected-plan", "docs/plan.md", *args],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 2
+    assert "--expected-plan requires --resume and --superpowers-ledger" in result.stderr
+    assert snapshot(tmp_path) == before

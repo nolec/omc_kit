@@ -16,9 +16,9 @@ _SHELLS = {"sh", "bash", "zsh"}
 _SHELL_SEPARATORS = set(";&|<>()")
 _IGNORABLE_ENV = {"GIT_OPTIONAL_LOCKS=0", "PYTHONDONTWRITEBYTECODE=1"}
 _COMMIT = re.compile(r"[0-9a-f]{4,64}")
-_LEDGER_MISMATCH = re.compile(
-    r"- Superpowers 원장: NOT_INCLUDED \(Task \d+, [0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\)"
-)
+_LEDGER_RANGE = r" \(Task \d+, [0-9a-f]{7,64}\.\.[0-9a-f]{7,64}\)"
+_LEDGER_MISMATCH = re.compile(r"- Superpowers 원장: NOT_INCLUDED" + _LEDGER_RANGE)
+_LEDGER_CHECKED = re.compile(r"- Superpowers 원장: (?:INCLUDED|NOT_INCLUDED)" + _LEDGER_RANGE)
 _LEDGER_UNKNOWN = re.compile(r"- Superpowers 원장: UNKNOWN \([a-z_]+\)")
 _GIT_COUNTS = re.compile(r"- Git 변경: staged \d+ / unstaged \d+ / 양쪽 \d+ / untracked \d+")
 
@@ -79,6 +79,14 @@ def _resume_verdict(output: str, pattern: re.Pattern[str]) -> bool:
             and any(_GIT_COUNTS.fullmatch(line) for line in lines))
 
 
+def _plan_verdict(argv: list[str], output: str, verdict: str) -> bool:
+    return (
+        any(flag == "--expected-plan" or flag.startswith("--expected-plan=") for flag in argv[1:])
+        and f"- 계획 경로 일치: {verdict}" in output.splitlines()
+        and _resume_verdict(output, _LEDGER_CHECKED)
+    )
+
+
 def _command_outcome(item: Mapping[str, object]) -> str:
     code = item.get("exit_code")
     status = item.get("status")
@@ -97,10 +105,11 @@ def _command_outcome(item: Mapping[str, object]) -> str:
         ripgrep_query = len(argv) >= 2 and PurePosixPath(argv[0]).name == "rg"
         if (_git_ancestor_check(argv) or ripgrep_query) and not output.strip():
             return "valid_mismatches"
-        if _resume_check(argv) and _resume_verdict(output, _LEDGER_MISMATCH):
+    if _resume_check(argv):
+        if code == 1 and (_resume_verdict(output, _LEDGER_MISMATCH) or _plan_verdict(argv, output, "MISMATCH")):
             return "valid_mismatches"
-    if code == 2 and _resume_check(argv) and _resume_verdict(output, _LEDGER_UNKNOWN):
-        return "inconclusive_verdicts"
+        if code == 2 and (_resume_verdict(output, _LEDGER_UNKNOWN) or _plan_verdict(argv, output, "UNKNOWN")):
+            return "inconclusive_verdicts"
     return "command_errors"
 
 

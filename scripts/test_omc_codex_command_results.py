@@ -82,3 +82,17 @@ def test_missing_output_does_not_prove_a_negative_verdict():
     event = command_event(ANCESTOR, 1)
     del event["item"]["aggregated_output"]
     assert summarize_command_results([event])["valid_mismatches"] == 0
+
+
+@pytest.mark.parametrize(("history", "plan", "code", "bucket"), [
+    ("INCLUDED", "MISMATCH", 1, "valid_mismatches"),
+    ("INCLUDED", "UNKNOWN", 2, "inconclusive_verdicts"),
+    ("NOT_INCLUDED", "UNKNOWN", 2, "inconclusive_verdicts"),
+    ("INCLUDED", "MATCH", 1, "command_errors"),
+])
+def test_summary_distinguishes_plan_verdict_from_command_error(history, plan, code, bucket):
+    command = f"{RESUME} --expected-plan docs/plan.md"
+    output = resume_output(f"{history} (Task 1, 0895587..9155387)")
+    output += f'- 원장 계획: "docs/other.md"\n- 기대 계획: "docs/plan.md"\n- 계획 경로 일치: {plan}\n'
+    summary = summarize_command_results([command_event(command, code, output)])
+    assert summary[bucket] == 1

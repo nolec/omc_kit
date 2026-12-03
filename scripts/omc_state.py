@@ -3932,7 +3932,7 @@ def _status_git(root: Path, env: dict[str, str], *args: str) -> subprocess.Compl
     )
 
 
-def superpowers_ledger_status(root: Path, ledger: Path) -> dict[str, object]:
+def superpowers_ledger_status(root: Path, ledger: Path, *, include_plan: bool = False) -> dict[str, object]:
     """Check the last recorded completion against the selected repository."""
     report: dict[str, object] = {"status": "UNKNOWN", "ledger": str(ledger)}
     try:
@@ -3944,8 +3944,11 @@ def superpowers_ledger_status(root: Path, ledger: Path) -> dict[str, object]:
         if data is None:
             return {**report, "reason": "ledger_missing"}
         lines = data.decode("utf-8").splitlines()
-        if not lines or not re.fullmatch(r"# SDD ledger — plan: \S.*", lines[0]):
+        header = re.fullmatch(r"# SDD ledger — plan: (\S.*)", lines[0]) if lines else None
+        if header is None:
             return {**report, "reason": "ledger_header_invalid"}
+        if include_plan:
+            report["recorded_plan"] = header.group(1)
         last = next((line for line in reversed(lines)
                      if re.match(r"^Task [0-9]+: complete\b", line)), None)
         if last is None:
@@ -4014,7 +4017,23 @@ def _resume_wip(root: Path, path: Path) -> tuple[str, dict[str, str] | None]:
         return "손상 또는 읽기 불가", None
 
 
-def _print_resume_status(root: Path, ledger: Path | None) -> int:
+def _print_resume_plan(root: Path, recorded: object, expected: Path | None) -> int:
+    print(f"- 원장 계획: {json.dumps(recorded, ensure_ascii=False) if isinstance(recorded, str) else '확인 불가'}")
+    if expected is None:
+        return 0
+
+    print(f"- 기대 계획: {json.dumps(str(expected), ensure_ascii=False)}")
+    if not isinstance(recorded, str) or any(char in recorded + str(expected) for char in "\0\r\n"):
+        print("- 계획 경로 일치: UNKNOWN")
+        return 2
+
+    # Compare path spellings relative to the selected worktree without opening either plan.
+    matches = os.path.normpath(root / recorded) == os.path.normpath(root / expected)
+    print(f"- 계획 경로 일치: {'MATCH' if matches else 'MISMATCH'}")
+    return 0 if matches else 1
+
+
+def _print_resume_status(root: Path, ledger: Path | None, *, expected_plan: Path | None = None) -> int:
     from omc_context_save import _previous_path, _restore_history
 
     path = root / ".omc/wip/latest.json"
@@ -4049,14 +4068,15 @@ def _print_resume_status(root: Path, ledger: Path | None) -> int:
         print("- Superpowers 원장: 미지정")
     else:
         print(f"- 원장 경로: {json.dumps(str(ledger), ensure_ascii=False)}")
-        report = superpowers_ledger_status(root, ledger)
+        report = superpowers_ledger_status(root, ledger, include_plan=True)
+        plan_code = _print_resume_plan(root, report.get("recorded_plan"), expected_plan)
         ledger_state = report["status"]
         if ledger_state == "UNKNOWN":
             print(f'- Superpowers 원장: UNKNOWN ({report["reason"]})')
         else:
             print(f'- Superpowers 원장: {ledger_state} (Task {report["task"]}, '
                   f'{report["recorded_base"]}..{report["recorded_end"]})')
-        ledger_code = _LEDGER_EXIT_CODES[ledger_state]
+        ledger_code = max(_LEDGER_EXIT_CODES[ledger_state], plan_code)
 
     scope = None
     if is_root and env is not None and "GIT_INDEX_FILE" not in env:
@@ -4441,6 +4461,7 @@ def _parser() -> argparse.ArgumentParser:
     status_cmd.add_argument("--target", type=Path, default=Path.cwd(), help="Target repository root.")
     status_cmd.add_argument("--resume", action="store_true", help="Show WIP, ledger and Git status together, read-only.")
     status_cmd.add_argument("--superpowers-ledger", type=Path, help="Explicit Superpowers progress.md path within the repository.")
+    status_cmd.add_argument("--expected-plan", type=Path, help="Expected plan path, relative to --target or absolute.")
 
     complete = sub.add_parser("complete", help="Record a verified receipt for the latest commit.")
     complete.add_argument("--target", type=Path, default=Path.cwd(), help="Target repository root.")
@@ -4592,8 +4613,12 @@ def main() -> int:
         return 0
 
     if args.command == "status":
+        if args.expected_plan is not None and (not args.resume or args.superpowers_ledger is None):
+            ap.error("--expected-plan requires --resume and --superpowers-ledger")
         if args.resume:
-            return _print_resume_status(args.target.resolve(), args.superpowers_ledger)
+            return _print_resume_status(
+                args.target.resolve(), args.superpowers_ledger, expected_plan=args.expected_plan,
+            )
         if args.superpowers_ledger is not None:
             report = superpowers_ledger_status(args.target.resolve(), args.superpowers_ledger)
             print(json.dumps(report, ensure_ascii=True, sort_keys=True))

@@ -22,11 +22,12 @@
      --failed "두 번째 작업의 검증은 초안 상태에서 실패함"
    ```
 
-2. **새 Codex 세션에서 같은 프로젝트의 작업 트리를 열고 재개 상태를 조회합니다.** 아래 원장 경로를 실제 계획에 맞게 바꿉니다. 명령 한 번으로 최신·이전 WIP의 상태, 저장 커밋과 현재 HEAD의 관계, 마지막 완료 범위, staged·unstaged·untracked 변경 항목 수를 확인할 수 있습니다. 미해결 병합 충돌과 일반 변경은 각각 집계합니다. 원장을 지정하지 않으면 원장 결과는 미지정으로 표시됩니다.
+2. **새 Codex 세션에서 같은 프로젝트의 작업 트리를 열고 재개 상태를 조회합니다.** 아래 원장 경로와 기대하는 계획 경로를 실제 작업에 맞게 바꿉니다. 명령 한 번으로 원장에 기록된 계획, 최신·이전 WIP의 상태, 저장 커밋과 현재 HEAD의 관계, 마지막 완료 범위, staged·unstaged·untracked 변경 항목 수를 확인할 수 있습니다. 미해결 병합 충돌과 일반 변경은 각각 집계합니다. 원장을 지정하지 않으면 원장 결과는 미지정으로 표시됩니다.
 
    ```bash
    python3 scripts/omc.py state status --target . --resume \
-     --superpowers-ledger .superpowers/sdd/PLAN/progress.md
+     --superpowers-ledger .superpowers/sdd/PLAN/progress.md \
+     --expected-plan docs/PLAN.md
    ```
 
 3. **메모를 복원하고 변경 내용을 확인합니다.** 최신 메모가 없거나 읽을 수 없고 이전 메모가 남아 있으면 조회 결과가 `restore --previous`를 안내합니다. `남은 작업 (저장 당시 메모)`는 중단 시점의 기록입니다. 두 메모와 원장, Git 인덱스는 조회와 복원 중에 그대로 보존됩니다.
@@ -38,7 +39,7 @@
    git diff --cached
    ```
 
-4. **Superpowers로 첫 미완료 작업을 이어갑니다.** 원장의 마지막 완료 범위가 `INCLUDED`인지 확인하고 계획에서 완료가 확인된 작업을 건너뜁니다. 원장이 `NOT_INCLUDED`나 `UNKNOWN`이면 브랜치와 커밋 이력을 먼저 확인합니다. 이어서 작업한 변경을 검증·커밋한 뒤 원장을 갱신하고, 같은 재개 상태 조회로 새 완료 범위를 Git과 다시 대조합니다.
+4. **Superpowers로 첫 미완료 작업을 이어갑니다.** 계획 경로가 `MATCH`이고 원장의 마지막 완료 범위가 `INCLUDED`인지 확인한 뒤 완료된 작업을 건너뜁니다. 계획 경로가 `MISMATCH`나 `UNKNOWN`이면 먼저 올바른 원장을 확인합니다. 원장이 `NOT_INCLUDED`나 `UNKNOWN`이면 브랜치와 커밋 이력을 먼저 확인합니다. 이어서 작업한 변경을 검증·커밋한 뒤 원장을 갱신하고, 같은 재개 상태 조회로 새 완료 범위를 Git과 다시 대조합니다.
 
 ### 저장한 작업 메모 알림 켜기
 
@@ -91,7 +92,7 @@ python3 scripts/omc.py autopilot --task-file .omc/tasks/feat-x.json --dry-run
 
 특정 세션의 로컬 완료 기록은 `python3 scripts/omc.py state capture-status --target . --session-id SESSION --commit FULL_COMMIT_ID`로 조회합니다. `MATCH`(0)는 기록이 지정 커밋과 일치함을 뜻합니다. `MISMATCH` 또는 `NO_RECORD`(1)는 각각 다른 커밋의 기록 또는 지정 세션의 기록 없음이며, 판별할 수 없으면 `UNKNOWN`(2)입니다. 기록의 부모 커밋과 변경 경로를 Git과 대조합니다. 별도 `verification.tree_comparison`은 지정 세션의 서명된 검증 기록과 커밋 트리를 비교합니다. 기록이 없으면 `NO_EVIDENCE`, 서명 또는 출력 근거를 검증할 수 없으면 `UNKNOWN`입니다. `passed_for_commit`은 트리가 일치할 때의 검증 결과이며, 트리가 다르거나 근거가 없으면 `null`입니다. 종료 코드는 기존 완료 기록 판정을 따릅니다. 두 옵션을 생략하면 기존 리허설 상태를 표시합니다.
 
-Superpowers 계획을 재개하기 전에 `python3 scripts/omc.py state status --target . --superpowers-ledger .superpowers/sdd/PLAN/progress.md`로 명시한 원장을 점검할 수 있습니다. 저장소 안의 원장에 적힌 마지막 완료 범위의 두 커밋을 해석하고, 범위가 유효하며 끝 커밋이 현재 HEAD에 포함되는지 확인합니다. 결과는 `INCLUDED`(0), `NOT_INCLUDED`(1), `UNKNOWN`(2)입니다. 이력 누락이나 모호한 커밋은 판별 불가이며, 이력 재작성 뒤 같은 변경이 다시 적용됐는지는 비교하지 않습니다. 옵션을 생략하면 기존 상태 요약을 표시합니다. `--resume`을 함께 쓰면 읽기 전용 재개 요약에 원장 결과가 포함됩니다. 원장 결과에 따른 종료 코드는 동일하며 Git 변경 상태를 확인할 수 없는 경우에도 2를 반환합니다.
+Superpowers 계획을 재개하기 전에 `python3 scripts/omc.py state status --target . --superpowers-ledger .superpowers/sdd/PLAN/progress.md`로 명시한 원장을 점검할 수 있습니다. 저장소 안의 원장에 적힌 마지막 완료 범위의 두 커밋을 해석하고, 범위가 유효하며 끝 커밋이 현재 HEAD에 포함되는지 확인합니다. 결과는 `INCLUDED`(0), `NOT_INCLUDED`(1), `UNKNOWN`(2)입니다. 이력 누락이나 모호한 커밋은 판별 불가이며, 이력 재작성 뒤 같은 변경이 다시 적용됐는지는 비교하지 않습니다. 옵션을 생략하면 기존 상태 요약을 표시합니다. `--resume`을 함께 쓰면 읽기 전용 재개 요약에 원장 결과가 포함됩니다. Git 변경 상태를 확인할 수 없으면 종료 코드 2를 반환합니다. `--expected-plan`은 `--resume`과 원장 경로를 함께 지정했을 때 쓸 수 있습니다. 두 계획 경로의 `.`과 `..` 표기를 정규화하고, 상대 경로는 `--target` 기준으로 비교합니다. 계획 경로는 `MATCH`(0), `MISMATCH`(1), `UNKNOWN`(2)으로 표시되고 원장의 Git 판정은 별도로 출력됩니다. 명령은 두 검사 중 더 높은 종료 코드를 반환합니다.
 
 잘못된 교훈을 철회하려면 `python3 scripts/omc_lesson.py --target . retract OLD.md --reason "정책 변경" --replacement NEW.md`를 실행합니다. 대체 교훈은 이미 저장된 활성 교훈의 정확한 파일명이며, 아직 대체 교훈이 없다면 옵션을 생략할 수 있습니다. 철회 기록은 원문 옆에 별도로 남습니다. `show OLD.md`로 원문과 철회 이유를 볼 수 있습니다. 검색과 새 컨텍스트 추천에는 활성 교훈만 포함되며, 이전에 생성한 컨텍스트는 다시 생성해야 반영됩니다.
 
