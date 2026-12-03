@@ -9,10 +9,14 @@ omc_context_save.py — WIP 작업 컨텍스트 구조화 저장/복원
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
+import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -110,14 +114,82 @@ def _restore_history(
     return head, unknown
 
 
+
+def _previous_path(wip: Path) -> Path:
+    return wip.with_name(f"{wip.stem}.previous{wip.suffix}")
+
+
+def _read_wip(path: Path) -> tuple[bytes, dict] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise OSError(f"regular WIP file expected: {path}")
+        raw = file.read()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        fields = ("saved_at", "branch", "commit", "commit_subject",
+                  "decisions", "remaining", "failed_approaches")
+        if (not isinstance(data, dict)
+                or any(not isinstance(data.get(key, ""), str) for key in fields)
+                or not data.get("saved_at", "").strip()):
+            raise ValueError("invalid WIP fields")
+    except ValueError as error:
+        raise ValueError(f"{path}") from error
+    return raw, data
+
+
+def _stage_wip(path: Path, raw: bytes) -> None:
+    with path.open("xb") as file:
+        os.fchmod(file.fileno(), 0o600)
+        file.write(raw)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def _save_wip(wip: Path, raw: bytes) -> None:
+    wip.parent.mkdir(parents=True, exist_ok=True)
+    directory = os.open(wip.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        current = _read_wip(wip)
+        previous = _previous_path(wip)
+        earlier = _read_wip(previous) if current is not None else None
+        staging = wip.parent / ".omc-save"
+        staging.mkdir(mode=0o700, exist_ok=True)
+        if staging.is_symlink():
+            raise OSError(f"symlink staging directory: {staging}")
+        with tempfile.TemporaryDirectory(dir=staging) as directory_name:
+            staged = Path(directory_name)
+            newest = staged / "new.json"
+            _stage_wip(newest, raw)
+            if current is not None:
+                _stage_wip(staged / "current.json", current[0])
+                if earlier is not None:
+                    _stage_wip(staged / "earlier.json", earlier[0])
+                os.replace(staged / "current.json", previous)
+            try:
+                os.replace(newest, wip)
+            except OSError:
+                # Until the latest file is published, retain the original versions.
+                if current is not None:
+                    if earlier is None:
+                        previous.unlink()
+                    else:
+                        os.replace(staged / "earlier.json", previous)
+                raise
+    finally:
+        os.close(directory)
+
 def cmd_save(
     root: Path,
     decisions: str = "",
     remaining: str = "",
     failed_approaches: str = "",
-) -> None:
+) -> int:
     wip = _wip_path(root)
-    wip.parent.mkdir(parents=True, exist_ok=True)
 
     git = _git_context(root)
     payload = {
@@ -129,7 +201,14 @@ def cmd_save(
         "remaining": remaining,
         "failed_approaches": failed_approaches,
     }
-    wip.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        _save_wip(wip, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
+    except ValueError as error:
+        print(f"[WIP] 저장 실패. 기존 메모가 손상됐습니다. {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"[WIP] 저장 실패. {error}", file=sys.stderr)
+        return 1
     print(f"[WIP] 저장 완료 → {wip}")
     if decisions:
         print(f"  결정 사항: {decisions[:80]}")
@@ -137,6 +216,7 @@ def cmd_save(
         print(f"  남은 작업: {remaining[:80]}")
     if failed_approaches:
         print(f"  실패한 접근: {failed_approaches[:80]}")
+    return 0
 
 
 def cmd_restore(root: Path) -> int:
@@ -211,12 +291,12 @@ def main() -> None:
     root = _project_root()
 
     if args.cmd == "save":
-        cmd_save(
+        raise SystemExit(cmd_save(
             root,
             decisions=args.decisions,
             remaining=args.remaining,
             failed_approaches=args.failed,
-        )
+        ))
     elif args.cmd == "restore":
         raise SystemExit(cmd_restore(root))
     elif args.cmd == "status":

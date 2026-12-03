@@ -126,6 +126,8 @@ def test_reinstall_only_adds_missing_git_rules(tmp_path: Path, has_managed_block
     assert b"/new-managed.md\r\n" in after
     assert _git(tmp_path, "check-ignore", "new-managed.md").returncode == 0
     assert _git(tmp_path, "check-ignore", ".omc/wip/latest.json").returncode == 0
+    assert _git(tmp_path, "check-ignore", ".omc/wip/latest.previous.json").returncode == 0
+    assert _git(tmp_path, "check-ignore", ".omc/wip/.omc-save/attempt/new.json").returncode == 0
     assert _git(tmp_path, "check-ignore", ".omc/wip/shared.md").returncode == 1
     assert _git(tmp_path, "check-ignore", "keep-visible.md").returncode == 1
     timestamp = exclude.stat().st_mtime_ns

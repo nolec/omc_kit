@@ -151,3 +151,62 @@ class TestContextSaveShortForm:
         r = _run("save")
         assert r.returncode == 0
         assert (WIP_DIR / "latest.json").exists()
+
+
+@pytest.fixture
+def wip_fixture(tmp_path):
+    wip = tmp_path / ".omc/wip/latest.json"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(OMC_PROJECT_ROOT=str(tmp_path), OMC_WIP_PATH=str(wip))
+    return wip, env
+
+
+def test_repeated_saves_retain_exactly_the_previous_memo(wip_fixture):
+    wip, env = wip_fixture
+    previous = wip.with_name("latest.previous.json")
+    for note in ("첫 메모", "두 번째 메모", "세 번째 메모"):
+        captured = wip.read_bytes() if wip.exists() else None
+        result = _run("save", "--remaining", note, env=env)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(wip.read_bytes())["remaining"] == note
+        if captured is None:
+            assert not previous.exists()
+        else:
+            assert previous.read_bytes() == captured
+
+
+def test_failed_latest_publication_retains_both_saved_versions(wip_fixture, monkeypatch, capsys):
+    import omc_context_save
+
+    wip, env = wip_fixture
+    previous = wip.with_name("latest.previous.json")
+    assert _run("save", "--remaining", "직전", env=env).returncode == 0
+    previous.write_bytes(wip.read_bytes())
+    captured = previous.read_bytes()
+    wip.write_text(json.dumps({"saved_at": "date", "remaining": "현재"}), encoding="utf-8")
+    current = wip.read_bytes()
+    monkeypatch.setenv("OMC_WIP_PATH", str(wip))
+    replace = os.replace
+
+    def fail_latest(source, target, **kwargs):
+        if Path(target) == wip:
+            raise OSError("simulated publication failure")
+        return replace(source, target, **kwargs)
+
+    monkeypatch.setattr(os, "replace", fail_latest)
+    assert omc_context_save.cmd_save(wip.parent.parent.parent, remaining="미완료 저장") == 1
+    assert "저장 실패" in capsys.readouterr().err
+    assert wip.read_bytes() == current
+    assert previous.read_bytes() == captured
+
+
+def test_save_writers_do_not_lose_the_previous_save(wip_fixture):
+    wip, env = wip_fixture
+    result = _run("save", "--remaining", "기존", env=env)
+    assert result.returncode == 0, result.stderr
+    with subprocess.Popen([sys.executable, str(SCRIPT), "save", "--remaining", "동시 A"], env=env) as first:
+        second = _run("save", "--remaining", "동시 B", env=env)
+        assert second.returncode == 0, second.stderr
+        assert first.wait(timeout=10) == 0
+    previous = wip.with_name("latest.previous.json")
+    assert {json.loads(p.read_bytes())["remaining"] for p in (wip, previous)} == {"동시 A", "동시 B"}

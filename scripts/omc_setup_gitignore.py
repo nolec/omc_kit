@@ -98,6 +98,8 @@ _LOCAL_RUNTIME_PATHS = {
     ".omc/summary.md",
     ".omc/tasks/",
     ".omc/wip/latest.json",
+    ".omc/wip/latest.previous.json",
+    ".omc/wip/.omc-save/",
     _OMC_BYTECODE_PATH,
 }
 
