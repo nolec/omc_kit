@@ -138,7 +138,8 @@ def list_all_skills() -> list[str]:
         folder = source/'templates/.agents/skills'
         if not folder.is_dir():
             raise ValueError('declared source skill inventory is missing')
-        skills |= names(folder)
+        # Optional skills are checked when present locally or recorded in the receipt.
+        skills |= names(folder) - {'omc-ship'}
     receipt = BASE/'.omc/install-receipt.json'
     if ROOT != _TEMPLATES and (receipt.exists() or receipt.is_symlink()):
         data = json.loads(receipt.read_text(encoding='utf-8'))

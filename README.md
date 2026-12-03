@@ -109,8 +109,10 @@ $omc-review 변경사항 리뷰
 간단한 작업       -> task -> review
 복잡한 작업       -> plan -> task -> review
 고위험·모호 작업  -> office-hours/critique -> plan -> task -> review
-배포·커밋 준비    -> review 승인 후 명시적으로 ship
+커밋 준비         -> scope-check로 staged 범위 확인
 ```
+
+일반 배포는 프로젝트 절차를 따릅니다. OMC로 배포 후보를 검증하는 프로젝트만 `--with-omc-ship`으로 선택 설치하고, 리뷰 승인과 품질 게이트 준비를 확인한 뒤 `$omc-ship`을 직접 호출합니다.
 
 스킬이 끝난 뒤 다음 스킬로 자동 진입하지 않습니다. 결과의 `next_action`을 확인하고 사용자가 다음 스킬을 명시적으로 실행합니다.
 

@@ -76,6 +76,8 @@ OMC만으로 작업을 진행할 때는 Codex에서 필요한 스킬을 명시�
 $omc-office-hours → $omc-plan → $omc-task → $omc-review → $omc-ship → $omc-retro
 ```
 
+OMC로 배포 후보를 검증하려면 `--with-omc-ship`으로 스킬을 [선택 설치](next_project_pack.md#선택-설치)하세요. 일반 프로젝트 빌드·배포는 해당 프로젝트의 절차를 따릅니다.
+
 설치 상태와 자동화 기능의 운영 요약이 필요할 때 각각 다음 명령을 실행합니다.
 
 ```bash

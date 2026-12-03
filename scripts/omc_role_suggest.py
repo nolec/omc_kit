@@ -6,7 +6,7 @@ AI 대화 흐름에서 바로 붙여넣을 수 있는 출력을 생성합니다.
 사용:
   python3 scripts/omc_role_suggest.py --omc-workflow "새 기능 아이디어 정리"
   python3 scripts/omc_role_suggest.py --text "버그 수정" --top 3 --format plain
-  python3 scripts/omc_role_suggest.py --text "배포 준비" --format json
+  python3 scripts/omc_role_suggest.py --omc-workflow --text "배포 준비" --format json
 """
 from __future__ import annotations
 
@@ -84,6 +84,23 @@ _PATTERN_BONUSES: list[tuple[list[str], str, int]] = [
 _IMPLEMENTATION_REQUEST_KEYWORDS = (
     "구현", "개발", "만들어", "추가", "수정", "테스트", "커밋", "배포", "빌드"
 )
+
+
+# Match commands and short requests rather than deployment-related nouns.
+_KOREAN_DEPLOY_ACTION = re.compile(
+    r"(?:^|[\s,:;])(?:배포(?:를)?|푸시)\s*(?:준비\s*|진행\s*|검증\s*)?"
+    r"(?:해\s*(?:줘|주세요|줄래|보자|봐)|하자|하세요|합시다|해[.!]?$)"
+    r"|(?:^|[\s,:;])(?:배포(?:를?\s*준비)?|푸시\s*준비)[.!]?$"
+)
+_ENGLISH_DEPLOY_ACTION = re.compile(
+    r"(?:^|[.!;,]\s*|\b(?:and|then)\s+)(?:please\s+)?"
+    r"(?:(?:ship|deploy|release)(?:\s+(?:it|this|(?:the\s+)?(?:changes|app|candidate)))?"
+    r"(?:\s+to\s+[\w./-]+)?|prepare\s+(?:(?:a|the)\s+)?(?:release|deployment))"
+    r"(?:\s+(?:please|(?:with|using)\s+omc))*[.!]?$"
+)
+_OMC_SHIP_TOKEN = re.compile(r"\$omc-ship(?![a-z0-9_-])")
+_OMC_SHIP_CALL = re.compile(r"^\$omc-ship(?:을?\s*(?:실행|호출)(?:해\s*(?:줘|주세요))?)?[.!]?$")
+_OMC_DEPLOY_REQUEST = re.compile(r"\bomc(?:로|를\s+(?:써서|사용해))?\s+배포|\b(?:with|using)\s+omc\b")
 
 
 class RoleSuggestion(NamedTuple):
@@ -211,7 +228,7 @@ def suggest(text: str, top: int = 3, target: Path | None = None) -> list[RoleSug
 def suggest_orchestration(
     text: str, *, target: Path | None = None, omc_workflow: bool = False
 ) -> dict[str, str]:
-    hint = _classify_orchestration(text, target=target)
+    hint = _classify_orchestration(text, target=target, omc_workflow=omc_workflow)
     if not omc_workflow and hint["recommended_skill"] in {
         "$omc-office-hours", "$omc-plan", "$omc-task",
     }:
@@ -220,15 +237,48 @@ def suggest_orchestration(
     return hint
 
 
-def _classify_orchestration(text: str, *, target: Path | None = None) -> dict[str, str]:
+def _deployment_status(target: Path, *, explicit: bool) -> tuple[str, str]:
+    if not explicit:
+        return "project_flow", "프로젝트의 기존 빌드·배포 절차를 따르세요."
+    if not (target / ".agents/skills/omc-ship/SKILL.md").is_file():
+        return "skill_missing", "OMC 배포 검증을 사용하려면 설치 명령에 --with-omc-ship을 추가하세요."
+
+    from omc_quality_gate import status
+
+    try:
+        gate = status(target)
+    except (OSError, UnicodeError):
+        return "unreadable", "품질 게이트 설정·근거·승인 기록을 읽을 수 있는지 확인하세요."
+
+    current = gate["status"]
+    if current == "stale":
+        evidence = ", ".join(gate["stale_evidence"])
+        return current, f"바뀌었거나 누락된 품질 게이트 근거 파일 — {evidence}. 해당 파일을 대조한 뒤 설정을 검토하세요."
+
+    guidance = {
+        "unconfigured": ".omc/quality-gates.json이 없습니다. 프로젝트에 맞는 품질 검사 설정을 먼저 준비하세요.",
+        "invalid": ".omc/quality-gates.json을 확인하세요.",
+        "approval_required": "현재 품질 게이트 설정에 대한 승인이 필요합니다.",
+        "approval_stale": "품질 게이트 설정이 기존 승인과 다릅니다. 현재 설정을 다시 검토하고 승인하세요.",
+        "full_scope_approval_required": "전체 범위 품질 검사에 대한 명시적 승인이 필요합니다.",
+        "ready": "품질 게이트 설정이 준비됐습니다. OMC Ship에서 리뷰 상태와 검사 실행 승인을 확인하세요.",
+    }
+    message = guidance[current]
+    if current == "invalid":
+        message = f"{message} {gate['reason']}"
+    return current, message
+
+
+def _classify_orchestration(
+    text: str, *, target: Path | None = None, omc_workflow: bool = False
+) -> dict[str, str]:
     normalized = _normalize(text)
     suggestions = suggest(text, top=3, target=target)
     primary_role = suggestions[0].role_id if suggestions else "senior_coding"
 
     plan_keywords = ("계획", "plan", "설계", "분해", "어떻게 구현", "태스크")
-    review_keywords = ("리뷰", "review", "diff", "pr", "코드 봐줘", "검토")
+    review_keywords = ("리뷰", "코드 봐줘", "검토")
     investigate_keywords = ("버그", "debug", "에러", "error", "원인", "왜 실패")
-    ship_keywords = ("배포", "ship", "release", "푸시 준비", "deploy")
     ambiguous_product_keywords = ("브레인스토밍", "아이디어", "막막", "요구사항 정리")
     benchmark_keywords = ("벤치마크", "benchmark", "비교")
     critique_keywords = ("비판", "critique", "약점", "냉정하게")
@@ -284,7 +334,9 @@ def _classify_orchestration(text: str, *, target: Path | None = None) -> dict[st
         )
     )
     explicit_planning_intent = _contains_any(normalized, plan_keywords)
-    explicit_review_intent = _contains_any(normalized, review_keywords)
+    explicit_review_intent = _contains_any(normalized, review_keywords) or bool(
+        re.search(r"(?<![a-z0-9_-])(?:review|diff|pr)(?![a-z0-9_-])", normalized)
+    )
     explicit_critique_intent = _contains_any(normalized, critique_keywords)
     review_validation_intent = (
         _contains_any(normalized, ("git changes", "변경 상태", "git diff", "현재 변경"))
@@ -334,13 +386,25 @@ def _classify_orchestration(text: str, *, target: Path | None = None) -> dict[st
             primary_role="code_review",
             task_kind_hint="review",
         )
-    if _contains_any(normalized, ship_keywords):
-        return _build_orchestration(
-            response_mode="execute-first",
-            recommended_skill="$omc-ship",
-            primary_role="directive",
-            task_kind_hint="ship",
+    if (
+        _OMC_SHIP_CALL.fullmatch(normalized)
+        or _KOREAN_DEPLOY_ACTION.search(normalized)
+        or _ENGLISH_DEPLOY_ACTION.search(normalized)
+    ):
+        explicit_ship = omc_workflow or bool(
+            _OMC_SHIP_TOKEN.search(normalized) or _OMC_DEPLOY_REQUEST.search(normalized)
         )
+        status, guidance = _deployment_status(target or Path.cwd(), explicit=explicit_ship)
+        return {
+            **_build_orchestration(
+                response_mode="execute-first" if status == "ready" else "answer-first",
+                recommended_skill="$omc-ship" if status == "ready" else "",
+                primary_role="directive",
+                task_kind_hint="ship",
+            ),
+            "deployment_status": status,
+            "deployment_guidance": guidance,
+        }
     if explicit_fix_intent and not root_cause_intent:
         return _build_orchestration(
             response_mode="execute-first",
@@ -454,8 +518,10 @@ def _classify_orchestration(text: str, *, target: Path | None = None) -> dict[st
 # 출력 포맷터
 # ---------------------------------------------------------------------------
 
-def _fmt_plain(suggestions: list[RoleSuggestion], text: str, *, omc_workflow: bool = False) -> str:
-    orchestration = suggest_orchestration(text, omc_workflow=omc_workflow)
+def _fmt_plain(
+    suggestions: list[RoleSuggestion], text: str, *, target: Path | None = None, omc_workflow: bool = False
+) -> str:
+    orchestration = suggest_orchestration(text, target=target, omc_workflow=omc_workflow)
     lines = [f'📌 요청 분석: "{text[:60]}{"..." if len(text) > 60 else ""}"', ""]
     lines.append("🤖 추천 역할:")
     for i, s in enumerate(suggestions, 1):
@@ -471,6 +537,8 @@ def _fmt_plain(suggestions: list[RoleSuggestion], text: str, *, omc_workflow: bo
         f"🧠 task kind 힌트: {orchestration['task_kind_hint']}",
         f"⚖️ 라우팅 정책: {orchestration['routing_policy']}",
     ]
+    if "deployment_guidance" in orchestration:
+        lines.append(f"배포 안내 ({orchestration['deployment_status']}) — {orchestration['deployment_guidance']}")
     if skill:
         lines += [
             "",
@@ -481,19 +549,17 @@ def _fmt_plain(suggestions: list[RoleSuggestion], text: str, *, omc_workflow: bo
     return "\n".join(lines)
 
 
-def _fmt_json(suggestions: list[RoleSuggestion], text: str, *, omc_workflow: bool = False) -> str:
-    orchestration = suggest_orchestration(text, omc_workflow=omc_workflow)
+def _fmt_json(
+    suggestions: list[RoleSuggestion], text: str, *, target: Path | None = None, omc_workflow: bool = False
+) -> str:
+    orchestration = suggest_orchestration(text, target=target, omc_workflow=omc_workflow)
     return json.dumps(
         {
             "suggestions": [
                 {"role_id": s.role_id, "title": s.title, "score": s.score, "matched": s.matched_keywords}
                 for s in suggestions
             ],
-            "response_mode": orchestration["response_mode"],
-            "recommended_skill": orchestration["recommended_skill"],
-            "primary_role": orchestration["primary_role"],
-            "task_kind_hint": orchestration["task_kind_hint"],
-            "routing_policy": orchestration["routing_policy"],
+            **orchestration,
         },
         ensure_ascii=False,
         indent=2,
@@ -538,11 +604,11 @@ def main() -> int:
     results = suggest(text, top=args.top, target=args.target)
 
     if args.format == "json":
-        print(_fmt_json(results, text, omc_workflow=args.omc_workflow))
+        print(_fmt_json(results, text, target=args.target, omc_workflow=args.omc_workflow))
     elif args.format == "ids":
         print(_fmt_ids(results))
     else:
-        print(_fmt_plain(results, text, omc_workflow=args.omc_workflow))
+        print(_fmt_plain(results, text, target=args.target, omc_workflow=args.omc_workflow))
 
     return 0
 

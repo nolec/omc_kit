@@ -42,7 +42,7 @@ def test_all_installed_omc_skills_are_discovered(target):
     assert result.returncode == 0, result.stdout + result.stderr
     expected = {'autopilot', 'benchmark', 'ceo-review', 'critique',
                 'dashboard', 'investigate', 'lesson', 'office-hours', 'plan', 'qa',
-                'reentry', 'retro', 'review', 'ship', 'status', 'task'}
+                'reentry', 'retro', 'review', 'status', 'task'}
     assert {line.removeprefix('SKILL CHECK: omc-') for line in result.stdout.splitlines()
             if line.startswith('SKILL CHECK: ')} == expected
 

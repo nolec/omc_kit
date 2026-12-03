@@ -518,7 +518,9 @@ def test_root_help_prioritizes_user_workflows_and_hides_research_commands():
     assert result.returncode == 0, result.stderr
     assert "Core workflows" in result.stdout
     assert "$omc-task" in result.stdout
-    assert "$omc-ship" in result.stdout
+    core, optional = result.stdout.split("Optional deployment validation:", 1)
+    assert "$omc-ship" not in core
+    assert "$omc-ship" in optional and "--with-omc-ship" in optional
     assert "orchestrate / autopilot / team" in result.stdout
     assert "Research commands are hidden" in result.stdout
     for hidden_command in (
@@ -591,9 +593,11 @@ def test_readme_separates_agent_skill_workflow_from_research_cli():
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = readme.read_text(encoding="utf-8")
 
-    assert "## 일반 사용 경로" in text
-    assert "`$omc-task`" in text
-    assert "`$omc-ship`" in text
+    default = text.split("## 일반 사용 경로", 1)[1].split("## 현재 지원 범위", 1)[0]
+    omc = text.split("### OMC 단독 운영 예시", 1)[1].split("### 상태와 오케스트레이션 미리보기", 1)[0]
+    assert "Superpowers" in default and "`$omc-ship`" not in default
+    assert "$omc-task 계획에 따라 구현" in omc
+    assert "`--with-omc-ship`" in omc and "`$omc-ship`" in omc
     assert "내부 research 명령" in text
     assert "관찰 표본에 포함하지 않습니다" in text
 

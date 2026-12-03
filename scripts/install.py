@@ -58,7 +58,16 @@ AGENTS_LEGACY_END_MARKER = '> "PROCEED 판정입니다. 바로 플랜을 작성�
 INSTALL_SOURCE_METADATA = Path(".omc") / "install-source.json"
 INSTALL_RECEIPT = Path(".omc") / "install-receipt.json"
 _QUICKSTART = "docs/omc_quickstart.md"
+# Exact deployed bytes at 1ed62f35. Older installers marked these guides as
+# preserved on reinstall, even when the project never edited them.
+_LEGACY_SHIP_GUIDE_HASHES = {
+    "docs/omc_explicit_workflow.md": "2800eb135ba9d19384c723e4295cb0b4156a876fb5e54631f9cdc5bcc155d8bb",
+    ".agents/skills/omc-qa/SKILL.md": "c8edb2e5180aecc054aa16de44e63440931d7ebdd2d2067a82441b568f176737",
+    ".agents/skills/omc-review/SKILL.md": "15ab326935972b5bf308951260e58165000c5535e3eddd36d940b36457028d48",
+    ".agents/skills/omc-status/SKILL.md": "70a4afc2e5d9ba85f9a3387440cfb19547c9ce4de555f034fbdfcc5dd7c6cba2",
+}
 _PR_CREATE_SKILL = Path(".agents/skills/pr-create")
+_OMC_SHIP_SKILL = Path(".agents/skills/omc-ship")
 _INSTALL_POLICY_ROOT: Path | None = None
 _INSTALL_POLICY_MANIFEST: dict[str, dict[str, str]] = {}
 
@@ -239,19 +248,26 @@ def _build_install_manifest(source_kit: Path, target: Path) -> dict[str, dict[st
             raise ValueError("manifest_policy_error:invalid-install-receipt")
         for rel, entry in sorted(entries.items()):
             rel_path = Path(rel)
-            preserved_retired_hub = (
+            preserved = (
                 isinstance(entry, dict)
-                and rel == _RETIRED_HUB_RULE
                 and receipt.get("schema_version") == 3
                 and entry.get("policy") == "preserve"
                 and entry.get("ownership") == "preserved"
+            )
+            preserved_retired_hub = preserved and rel == _RETIRED_HUB_RULE
+            legacy_guide = (
+                preserved
+                and receipt.get("target") == str(target.resolve())
+                and rel in _LEGACY_SHIP_GUIDE_HASHES
+                and entry.get("status") == "preserved"
+                and entry.get("target_sha256") == _LEGACY_SHIP_GUIDE_HASHES[rel]
             )
             if (
                 not isinstance(entry, dict)
                 or (entry.get("policy") not in {
                     "managed_exact",
                     "managed_generated",
-                } and not preserved_retired_hub)
+                } and not (preserved_retired_hub or legacy_guide))
                 or not _is_bounded_previous_managed_path(rel)
                 or rel_path.is_absolute()
                 or ".." in rel_path.parts
@@ -273,6 +289,7 @@ def _build_install_manifest(source_kit: Path, target: Path) -> dict[str, dict[st
                 ),
                 "previously_managed": True,
                 "ownership": str(entry.get("ownership", "")),
+                "legacy_guide": legacy_guide,
                 "previous_receipt_schema_version": receipt.get("schema_version"),
                 "previous_target_sha256": str(entry.get("target_sha256", "")),
                 "setup_created": entry.get("setup_created") is True,
@@ -447,7 +464,10 @@ def _retain_previous_optional_outputs(
     for rel, entry in list(manifest.items()):
         relative = Path(rel)
         source_only_doc = relative.parent == Path("docs") and relative.name in SOURCE_ONLY_DOCUMENTS
-        if not source_only_doc and rel not in _SOURCE_ONLY_AGENT_HOOKS and not relative.is_relative_to(_PR_CREATE_SKILL):
+        optional_skill = any(
+            relative.is_relative_to(skill) for skill in (_PR_CREATE_SKILL, _OMC_SHIP_SKILL)
+        )
+        if not source_only_doc and rel not in _SOURCE_ONLY_AGENT_HOOKS and not optional_skill:
             continue
         installed = target / relative
         if not installed.is_file() or any(
@@ -619,19 +639,21 @@ def _copy(src: Path, dst: Path, *, force: bool, verbatim: bool = False) -> None:
         dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
 
 
-def _copy_quickstart(
-    source_kit: Path, target: Path, manifest: dict[str, dict[str, str]], *, force: bool
+def _copy_receipt_verified_guide(
+    src: Path, target: Path, rel: str, manifest: dict[str, dict[str, str]]
 ) -> None:
-    """Keep project content at this path, even during a force install."""
-    dst = target / _QUICKSTART
-    if dst.is_symlink() or dst.parent.is_symlink() or (dst.exists() and not dst.is_file()):
-        manifest.pop(_QUICKSTART, None)
+    """Refresh a shipped guide while retaining project content on any reinstall."""
+    relative = Path(rel)
+    dst = target / relative
+    if any((target / part).is_symlink() for part in (relative, *relative.parents)):
+        manifest.pop(rel, None)
         return
-    src = source_kit / _QUICKSTART
     if dst.is_file():
-        _refresh_receipt_verified_file(src, dst, _QUICKSTART, manifest.get(_QUICKSTART, {}))
+        _refresh_receipt_verified_file(src, dst, rel, manifest.get(rel, {}))
+    elif not dst.exists():
+        _copy(src, dst, force=False, verbatim=True)
     else:
-        _copy(src, dst, force=force, verbatim=True)
+        manifest.pop(rel, None)
 
 
 def _copy_deployed_script(
@@ -661,10 +683,10 @@ def _refresh_receipt_verified_file(
     ownership = classify_receipt_entry_ownership(
         {"schema_version": entry.get("previous_receipt_schema_version")}, rel, entry
     )
+    receipted = entry.get("policy") == "managed_exact" and ownership == "exclusive_managed"
     installed_stat = dst.stat()
     if (
-        entry.get("policy") != "managed_exact"
-        or ownership != "exclusive_managed"
+        not (receipted or entry.get("legacy_guide"))
         or not previous_hash
         or installed_stat.st_nlink != 1
         or _sha256_file(dst) != previous_hash
@@ -681,6 +703,8 @@ def _refresh_receipt_verified_file(
             replacement.chmod(stat.S_IMODE(installed_stat.st_mode))
             replacement.replace(dst)
     entry.update(
+        policy="managed_exact",
+        ownership="exclusive_managed",
         source_sha256=source_hash,
         target_sha256=source_hash,
         registered_current_install=True,
@@ -1069,7 +1093,8 @@ def _main() -> int:
     wip_notice = ap.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
-    ap.add_argument("--with-pr-create", action="store_true", help="Install the optional pr-create skill.")
+    ap.add_argument("--with-omc-ship", action="store_true", help="Install the optional omc-ship skill.")
+    ap.add_argument("--with-pr-create", action="store_true", help="Install pr-create and its omc-ship prerequisite.")
     ap.add_argument("--with-research-tasks", action="store_true", help="Install bundled research task definitions.")
     ap.add_argument("--with-shared-lessons", action="store_true", help="Install bundled shared lessons.")
     ap.add_argument(
@@ -1132,10 +1157,12 @@ def _main() -> int:
         )
 
     for name in sorted(DEPLOYED_DOCUMENTS):
-        if f"docs/{name}" == _QUICKSTART:
-            _copy_quickstart(source_kit, tgt, install_manifest, force=force)
+        relative = f"docs/{name}"
+        src = source_kit / relative
+        if relative == _QUICKSTART or relative in _LEGACY_SHIP_GUIDE_HASHES:
+            _copy_receipt_verified_guide(src, tgt, relative, install_manifest)
         else:
-            _copy(source_kit / "docs" / name, tgt / "docs" / name, force=force)
+            _copy(src, tgt / relative, force=force)
 
     _write_install_source_metadata(
         tgt,
@@ -1242,6 +1269,10 @@ def _main() -> int:
     # ── Codex skills: templates/.agents/skills is the sole source ──
     # Single source of truth: templates/.agents/skills/
     _retain_previous_optional_outputs(tgt, install_manifest)
+    optional_skills = {
+        _PR_CREATE_SKILL: args.with_pr_create,
+        _OMC_SHIP_SKILL: args.with_omc_ship or args.with_pr_create,
+    }
     agent_skills_src = templates / ".agents" / "skills"
     if agent_skills_src.exists():
         for src in agent_skills_src.rglob("*"):
@@ -1250,12 +1281,19 @@ def _main() -> int:
             rel = src.relative_to(agent_skills_src)
             relative = Path(".agents/skills") / rel
             dst = tgt / relative
-            if relative.is_relative_to(_PR_CREATE_SKILL):
-                if not args.with_pr_create or dst.exists() or any(
+            enabled = next(
+                (selected for skill, selected in optional_skills.items() if relative.is_relative_to(skill)),
+                None,
+            )
+            if enabled is not None:
+                if not enabled or dst.exists() or any(
                     (tgt / parent).is_symlink() for parent in (relative, *relative.parents)
                 ):
                     continue
-            _copy(src, dst, force=force)
+            if relative.as_posix() in _LEGACY_SHIP_GUIDE_HASHES:
+                _copy_receipt_verified_guide(src, tgt, relative.as_posix(), install_manifest)
+            else:
+                _copy(src, dst, force=force)
 
     # ── .omc/lessons/ — Compound Engineering 교훈 디렉토리 ──────────────────
     lessons_dir = tgt / ".omc" / "lessons"

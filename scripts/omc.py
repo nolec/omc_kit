@@ -178,7 +178,10 @@ _ROOT_HELP_EPILOG = """Core workflows:
   setup / doctor / verify-install  Install and verify OMC in a project.
   $omc-task                       Implement an approved plan through the Agent Skill.
   state status                    Inspect the current OMC session and run state.
-  $omc-review / $omc-ship         Review changes and prepare an approved release.
+  $omc-review                     Review changes.
+
+Optional deployment validation:
+  $omc-ship                       Install with --with-omc-ship and invoke for OMC deployment validation.
 
 Advanced workflows:
   orchestrate / autopilot / team  Plan or run opt-in orchestration workflows.
@@ -241,7 +244,8 @@ def main() -> int:
     wip_notice = setup.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
-    setup.add_argument("--with-pr-create", action="store_true", help="Install the optional pr-create skill.")
+    setup.add_argument("--with-omc-ship", action="store_true", help="Install the optional omc-ship skill.")
+    setup.add_argument("--with-pr-create", action="store_true", help="Install pr-create and its omc-ship prerequisite.")
     setup.add_argument("--with-research-tasks", action="store_true", help="Install bundled research task definitions.")
     setup.add_argument("--with-shared-lessons", action="store_true", help="Install bundled shared lessons.")
     setup.add_argument(
@@ -760,6 +764,8 @@ def main() -> int:
             install_args.append("--force")
         if args.wip_notice is not None:
             install_args.append("--with-wip-notice" if args.wip_notice else "--without-wip-notice")
+        if args.with_omc_ship:
+            install_args.append("--with-omc-ship")
         if args.with_pr_create:
             install_args.append("--with-pr-create")
         if args.with_research_tasks:

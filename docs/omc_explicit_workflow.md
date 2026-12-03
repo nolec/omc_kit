@@ -118,7 +118,9 @@ PHASE 5 ▸ REFACTOR + TDD GATE  🔵
 
 #### Codex에서 OMC 스킬 직접 호출
 
-일반적인 계획·구현은 Superpowers 흐름을 따릅니다. OMC 단독 운영에서는 `$omc-plan`, `$omc-task`, `$omc-review`, `$omc-ship`을 필요한 단계에서 직접 호출합니다. 작업공간과 세션 연결을 확인한 뒤 선택한 스킬의 승인·CONTRACT·실제 RED 절차를 적용합니다.
+일반적인 계획·구현은 Superpowers 흐름을 따르고, 빌드·배포는 프로젝트 절차를 따릅니다. OMC 단독 운영에서는 `$omc-plan`, `$omc-task`, `$omc-review`를 필요한 단계에서 직접 호출합니다. OMC로 배포 후보를 검증할 때는 `--with-omc-ship`으로 스킬을 선택 설치하고 `$omc-ship`을 직접 호출합니다. 작업공간과 세션 연결을 확인한 뒤 선택한 스킬의 승인·CONTRACT·실제 RED 절차를 적용합니다.
+
+`python3 scripts/omc_role_suggest.py --omc-workflow --text "배포 준비"`로 스킬 설치 여부와 품질 게이트 상태를 읽기 전용으로 확인할 수 있습니다.
 
 ### 오케스트레이션 사용 원칙
 
@@ -132,7 +134,7 @@ DoD가 고정되고 변경 범위를 한 문장으로 설명할 수 있는 작�
 
 ### 스프린트 파이프라인 (Plan → Build → Review → Ship → Reflect)
 
-OMC 작업의 표준 흐름입니다. **단계를 건너뛰지 않습니다.**
+선택 설치한 OMC Ship으로 배포 후보까지 검증하는 흐름입니다. 이 흐름을 선택했다면 **단계를 건너뛰지 않습니다.**
 
 ```
 $omc-plan → $omc-task → $omc-review → $omc-ship → $omc-retro

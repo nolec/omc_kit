@@ -40,6 +40,6 @@ python3 scripts/omc.py state status --target .
 
 ## 다음 추천
 
-- 주추천 1개: 구현 후 검수면 `$omc-review`, 배포 직전 최종 점검이면 `$omc-ship`
+- 주추천 1개: 구현 후 검수면 `$omc-review`, OMC로 배포 직전 점검을 하고 프로젝트에 설치돼 있으면 `$omc-ship`
 - 구현 전이거나 입력 부족이면 `$omc-plan`
 - 자동으로 진행하지는 않습니다.

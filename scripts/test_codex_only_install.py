@@ -12,10 +12,11 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import omc_doctor
 
 
-def install(target, force=False, *, with_pr_create=False):
+def install(target, force=False, *, with_pr_create=False, with_omc_ship=False):
     result = subprocess.run(
         [sys.executable, '-B', str(ROOT / 'scripts/install.py'), '--target', str(target)]
-        + (['--force'] if force else []) + (['--with-pr-create'] if with_pr_create else []),
+        + (['--force'] if force else []) + (['--with-pr-create'] if with_pr_create else [])
+        + (['--with-omc-ship'] if with_omc_ship else []),
         cwd=ROOT, capture_output=True, text=True,
         env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'},
     )
@@ -206,11 +207,6 @@ def test_pr_create_is_not_installed_by_default(fresh):
     assert not (fresh / PR_CREATE).exists()
     receipt = json.loads((fresh / '.omc/install-receipt.json').read_text())
     assert not any(path.startswith(f'{PR_CREATE}/') for path in receipt['entries'])
-    result = subprocess.run(
-        [sys.executable, '-B', str(fresh / 'scripts/omc_skill_check.py'), 'omc-ship'],
-        cwd=fresh, capture_output=True, text=True,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize('entrypoint', ['installer', 'setup'])
@@ -225,6 +221,7 @@ def test_pr_create_can_be_installed_explicitly(tmp_path, entrypoint):
             env={**os.environ, 'OMC_INSTALLATION_REGISTRY_DIR': str(tmp_path / 'registry')},
         )
         assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / '.agents/skills/omc-ship/SKILL.md').is_file()
     for name in PR_CREATE_FILES:
         relative = PR_CREATE / name
         assert (tmp_path / relative).read_bytes() == (ROOT / 'templates' / relative).read_bytes()
@@ -247,6 +244,82 @@ def test_reinstall_keeps_existing_pr_create_files(tmp_path, force, with_pr_creat
     receipt = json.loads((tmp_path / '.omc/install-receipt.json').read_text())
     assert receipt['entries'][str(PR_CREATE / 'SKILL.md')]['policy'] == 'preserve'
     assert receipt['entries'][str(PR_CREATE / 'agents/openai.yaml')]['policy'] == 'managed_exact'
+
+
+OMC_SHIP = Path('.agents/skills/omc-ship')
+OMC_SHIP_FILES = ('SKILL.md', 'agents/openai.yaml')
+
+
+def test_omc_ship_is_not_installed_or_suggested_by_default(fresh):
+    assert not (fresh / OMC_SHIP).exists()
+    receipt = json.loads((fresh / '.omc/install-receipt.json').read_text())
+    assert not any(path.startswith(f'{OMC_SHIP}/') for path in receipt['entries'])
+    assert (fresh / 'scripts/omc_quality_gate.py').is_file()
+    result = subprocess.run(
+        [sys.executable, '-B', str(fresh / 'scripts/omc_role_suggest.py'),
+         '--target', str(fresh), '--text', '배포해줘', '--format', 'json'],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    hint = json.loads(result.stdout)
+    assert hint['task_kind_hint'] == 'ship'
+    assert hint['recommended_skill'] == ''
+
+
+@pytest.mark.parametrize('entrypoint', ['installer', 'setup'])
+def test_omc_ship_can_be_installed_explicitly(tmp_path, entrypoint):
+    if entrypoint == 'installer':
+        install(tmp_path, with_omc_ship=True)
+    else:
+        result = subprocess.run(
+            [sys.executable, '-B', str(ROOT / 'scripts/omc.py'), 'setup', '--target',
+             str(tmp_path), '--with-omc-ship'],
+            cwd=ROOT, capture_output=True, text=True,
+            env={**os.environ, 'OMC_INSTALLATION_REGISTRY_DIR': str(tmp_path / 'registry')},
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    for name in OMC_SHIP_FILES:
+        relative = OMC_SHIP / name
+        assert (tmp_path / relative).read_bytes() == (ROOT / 'templates' / relative).read_bytes()
+    assert not (tmp_path / PR_CREATE).exists()
+    result = subprocess.run(
+        [sys.executable, '-B', str(tmp_path / 'scripts/omc_skill_check.py'), '--all'],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'SKILL CHECK: omc-ship' in result.stdout
+    result = subprocess.run(
+        [sys.executable, '-B', str(tmp_path / 'scripts/omc_role_suggest.py'),
+         '--target', str(tmp_path), '--text', '배포해줘', '--format', 'json'],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)['recommended_skill'] == ''
+
+    (tmp_path / OMC_SHIP / 'SKILL.md').unlink()
+    result = subprocess.run(
+        [sys.executable, '-B', str(tmp_path / 'scripts/omc_skill_check.py'), '--all'],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 1
+    assert 'SKILL CHECK: omc-ship' in result.stdout
+
+
+@pytest.mark.parametrize('force, enabled', [(False, False), (True, False), (True, True)])
+def test_reinstall_keeps_existing_omc_ship_files(tmp_path, force, enabled):
+    install(tmp_path, with_omc_ship=True)
+    skill = tmp_path / OMC_SHIP / 'SKILL.md'
+    skill.write_bytes(skill.read_bytes() + b'\n# Project instructions\n')
+    expected = {name: (tmp_path / OMC_SHIP / name).read_bytes() for name in OMC_SHIP_FILES}
+
+    install(tmp_path, force=force, with_omc_ship=enabled)
+
+    for name, data in expected.items():
+        assert (tmp_path / OMC_SHIP / name).read_bytes() == data
+    receipt = json.loads((tmp_path / '.omc/install-receipt.json').read_text())
+    assert receipt['entries'][str(OMC_SHIP / 'SKILL.md')]['policy'] == 'preserve'
+    assert receipt['entries'][str(OMC_SHIP / 'agents/openai.yaml')]['policy'] == 'managed_exact'
 
 
 SEED_OPTIONS = {

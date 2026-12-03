@@ -366,6 +366,62 @@ class TestSkillTemplateSsot(unittest.TestCase):
             self.assertEqual(install()["policy"], "preserve")
             self.assertEqual(quickstart.read_bytes(), local)
 
+    def test_refreshes_only_verified_ship_guides_and_preserves_project_files(self):
+        root = Path(__file__).resolve().parent.parent
+        guides = {
+            "docs/omc_explicit_workflow.md": root / "docs/omc_explicit_workflow.md",
+            ".agents/skills/omc-qa/SKILL.md": root / "templates/.agents/skills/omc-qa/SKILL.md",
+            ".agents/skills/omc-review/SKILL.md": root / "templates/.agents/skills/omc-review/SKILL.md",
+            ".agents/skills/omc-status/SKILL.md": root / "templates/.agents/skills/omc-status/SKILL.md",
+        }
+        old = b"# Earlier OMC deployment guide\r\n"
+        old_hash = hashlib.sha256(old).hexdigest()
+        local = old + b"Project instructions.\r\n"
+        cases = ("preserved-receipt", "managed-receipt", "local-edit", "unclaimed", "unknown-version", "hardlink")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp).resolve()
+                receipt_path = target / ".omc/install-receipt.json"
+                command = [sys.executable, "-B", str(root / "scripts/install.py"), "--target", str(target)]
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                receipt = json.loads(receipt_path.read_text())
+                for name in guides:
+                    installed = target / name
+                    payload = local if case in {"local-edit", "unknown-version"} else old
+                    installed.write_bytes(payload)
+                    installed.chmod(0o640)
+                    entry = receipt["entries"][name]
+                    entry.update(source_sha256="", target_sha256=old_hash)
+                    if case == "managed-receipt":
+                        entry["source_sha256"] = old_hash
+                    else:
+                        entry.update(policy="preserve", ownership="preserved", status="preserved")
+                    if case == "unclaimed":
+                        receipt["entries"].pop(name)
+                    elif case == "unknown-version":
+                        entry["target_sha256"] = hashlib.sha256(local).hexdigest()
+                    elif case == "hardlink":
+                        os.link(installed, installed.with_suffix(".linked"))
+                receipt_path.write_text(json.dumps(receipt))
+
+                flags = ["--force"] if case == "local-edit" else []
+                with (
+                    patch.object(_install, "_LEGACY_SHIP_GUIDE_HASHES", dict.fromkeys(guides, old_hash)),
+                    patch.object(sys, "argv", [*command[2:], *flags]),
+                    patch.object(_install, "_INSTALL_POLICY_ROOT"),
+                    patch.object(_install, "_INSTALL_POLICY_MANIFEST"),
+                ):
+                    self.assertEqual(_install.main(), 0)
+                entries = json.loads(receipt_path.read_text())["entries"]
+                for name, source in guides.items():
+                    changed = case in {"preserved-receipt", "managed-receipt"}
+                    self.assertEqual((target / name).read_bytes(), source.read_bytes() if changed else payload, name)
+                    self.assertEqual((target / name).stat().st_mode & 0o777, 0o640, name)
+                    self.assertEqual(entries[name]["policy"], "managed_exact" if changed else "preserve", name)
+                    if case == "hardlink":
+                        self.assertEqual((target / name).with_suffix(".linked").read_bytes(), old)
+
     def test_install_preserves_project_owned_quickstart(self):
         root = Path(__file__).parent.parent
         installer = root / "scripts" / "install.py"

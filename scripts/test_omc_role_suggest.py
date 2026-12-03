@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import omc_exec
+import omc_quality_gate
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -283,15 +285,123 @@ def test_orchestration_hint_prioritizes_task_over_progress_summary_when_both_pre
     assert hint["task_kind_hint"] == "task"
 
 
-def test_orchestration_hint_prioritizes_ship_over_progress_summary_when_both_present() -> None:
-    mod = _load_module()
+def test_general_deployment_uses_project_flow_even_with_ship_installed(installed_omc_target, monkeypatch):
+    def unexpected_quality_lookup(_target):
+        pytest.fail("A regular deployment request must not read OMC quality data")
 
-    hint = mod.suggest_orchestration("현재 어떤점이 개선됐는지 말해주고 커밋해서 배포해줘")
-
-    assert hint["response_mode"] == "execute-first"
-    assert hint["recommended_skill"] == "$omc-ship"
+    monkeypatch.setattr(omc_quality_gate, "status", unexpected_quality_lookup)
+    hint = _load_module().suggest_orchestration(
+        "현재 개선점을 말해주고 커밋해서 배포해줘", target=installed_omc_target
+    )
+    assert hint["response_mode"] == "answer-first"
+    assert hint["recommended_skill"] == ""
     assert hint["primary_role"] == "directive"
     assert hint["task_kind_hint"] == "ship"
+    assert hint["deployment_status"] == "project_flow"
+    assert "프로젝트" in hint["deployment_guidance"]
+
+
+def test_explicit_omc_ship_explains_missing_skill(tmp_path):
+    hint = _load_module().suggest_orchestration("배포 준비해줘", target=tmp_path, omc_workflow=True)
+    assert hint["recommended_skill"] == ""
+    assert hint["deployment_status"] == "skill_missing"
+    assert "--with-omc-ship" in hint["deployment_guidance"]
+
+
+@pytest.mark.parametrize(
+    "request_text, kind",
+    [
+        ("membership 기능 추가해줘", "task"),
+        ("배포 환경변수 버그 수정해줘", "task"),
+        ("배포가 실패한 원인 찾아줘", "investigate"),
+        ("배포 방법 알려줘", None),
+        ("how do we deploy this?", None),
+        ("deployment settings 어디 있어", None),
+        ("$omc-ship 설정은 어디 있어", None),
+        ("배포해도 돼?", None),
+        ("배포 준비 스크립트 수정해줘", "task"),
+    ],
+)
+def test_deployment_mentions_do_not_trigger_ship(request_text, kind, tmp_path):
+    hint = _load_module().suggest_orchestration(request_text, target=tmp_path, omc_workflow=True)
+    if kind is not None:
+        assert hint["task_kind_hint"] == kind
+    assert hint["task_kind_hint"] != "ship"
+    assert "deployment_status" not in hint
+
+
+@pytest.mark.parametrize("request_text", [
+    "OMC로 배포 준비해줘", "OMC 배포 준비", "OMC로 배포 검증해줘", "deploy with OMC", "$omc-ship",
+])
+def test_explicit_ship_phrasing_checks_ship_availability_without_a_flag(request_text, tmp_path):
+    hint = _load_module().suggest_orchestration(request_text, target=tmp_path)
+    assert hint["deployment_status"] == "skill_missing"
+
+
+@pytest.mark.parametrize("request_text", ["배포", "배포해줘", "배포를 준비해줘", "please deploy this to production",
+                                        "commit and deploy", "prepare the deployment", "deploy this to preview",
+                                            "OMC 없이 배포해줘", "푸시 준비해줘"])
+def test_deployment_actions_keep_project_flow(request_text, tmp_path):
+    hint = _load_module().suggest_orchestration(request_text, target=tmp_path)
+    assert hint["deployment_status"] == "project_flow"
+
+
+@pytest.mark.parametrize("gate_status", [
+    "unconfigured", "invalid", "unreadable", "approval_required",
+    "approval_stale", "full_scope_approval_required", "stale", "ready",
+])
+def test_installed_ship_cli_reports_gate_without_writing(installed_omc_target, gate_status):
+    target = installed_omc_target
+    if gate_status == "invalid":
+        (target / omc_quality_gate.CONFIG_PATH).write_text("{", encoding="utf-8")
+    elif gate_status == "unreadable":
+        (target / omc_quality_gate.CONFIG_PATH).write_bytes(bytes([255]))
+    elif gate_status != "unconfigured":
+        evidence = target / "package.json"
+        evidence.write_text("{}\n", encoding="utf-8")
+        config = {
+            "schema_version": omc_quality_gate.CONFIG_SCHEMA,
+            "base_ref": "HEAD",
+            "evidence": [{"path": evidence.name, "sha256": hashlib.sha256(evidence.read_bytes()).hexdigest()}],
+            "gates": [{"id": "test", "purpose": "test", "scope": "full", "required": True,
+                       "argv": ["python3", "-m", "pytest"], "timeout_sec": 30}],
+        }
+        (target / omc_quality_gate.CONFIG_PATH).write_text(json.dumps(config), encoding="utf-8")
+        if gate_status == "stale":
+            evidence.write_text('{"changed":true}', encoding="utf-8")
+        elif gate_status in {"ready", "approval_stale", "full_scope_approval_required"}:
+            digest = omc_quality_gate.status(target)["config_sha256"]
+            omc_quality_gate.approve(target, expected_config_sha256=digest, allow_full=True)
+            if gate_status == "approval_stale":
+                config["gates"][0]["timeout_sec"] = 45
+                (target / omc_quality_gate.CONFIG_PATH).write_text(json.dumps(config), encoding="utf-8")
+            elif gate_status == "full_scope_approval_required":
+                receipt_path = target / omc_quality_gate.RECEIPT_PATH
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                receipt["allow_full"] = False
+                receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+    def files():
+        return {path: path.read_bytes() for path in target.rglob("*") if path.is_file()}
+
+    before = files()
+    args = [sys.executable, "-B", str(target / "scripts/omc_role_suggest.py"), "--target", str(target),
+            "--text", "$omc-ship으로 배포 준비해줘"]
+    result = subprocess.run([*args, "--format", "json"], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    hint = json.loads(result.stdout)
+    assert hint["deployment_status"] == gate_status
+    assert hint["recommended_skill"] == ("$omc-ship" if gate_status == "ready" else "")
+    assert hint["response_mode"] == ("execute-first" if gate_status == "ready" else "answer-first")
+    if gate_status == "stale":
+        assert "package.json" in hint["deployment_guidance"]
+    if gate_status == "ready":
+        assert "리뷰" in hint["deployment_guidance"]
+
+    plain = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+    assert plain.returncode == 0, plain.stderr
+    assert hint["deployment_guidance"] in plain.stdout
+    assert files() == before
 
 
 def test_orchestration_hint_prioritizes_investigate_over_progress_summary_when_both_present() -> None:

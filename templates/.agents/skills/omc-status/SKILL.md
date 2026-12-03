@@ -43,6 +43,7 @@ Git 상태: branch/ahead/behind, staged/unstaged/untracked
 - 사용자가 상태만 확인 중이거나 다음 단계를 아직 고르지 않음 → 사용자 선택 대기
 - 요청 범위가 확인되고 품질 확인이 병목이면 → `$omc-review`
 - 계획 확정 후 구현 대기이고 추가 선택이 없으면 → `$omc-task`
+- 프로젝트에 `omc-ship`이 설치된 경우에만 그 스킬을 다음 행동으로 추천합니다.
 - 리뷰 통과 + 배포 의도 명시 + ship 차단 없음 → `$omc-ship`
 - 클린하고 남은 작업 없음 → `$omc-retro` 또는 남은 스킬 후보 제안
 
