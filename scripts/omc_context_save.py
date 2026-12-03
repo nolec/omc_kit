@@ -129,16 +129,21 @@ def _read_wip(path: Path) -> tuple[bytes, dict] | None:
             raise OSError(f"regular WIP file expected: {path}")
         raw = file.read()
     try:
-        data = json.loads(raw.decode("utf-8"))
-        fields = ("saved_at", "branch", "commit", "commit_subject",
-                  "decisions", "remaining", "failed_approaches")
-        if (not isinstance(data, dict)
-                or any(not isinstance(data.get(key, ""), str) for key in fields)
-                or not data.get("saved_at", "").strip()):
-            raise ValueError("invalid WIP fields")
+        data = _decode_wip(raw)
     except ValueError as error:
         raise ValueError(f"{path}") from error
     return raw, data
+
+
+def _decode_wip(raw: bytes) -> dict[str, str]:
+    data = json.loads(raw.decode("utf-8"))
+    fields = ("saved_at", "branch", "commit", "commit_subject",
+              "decisions", "remaining", "failed_approaches")
+    if (not isinstance(data, dict)
+            or any(not isinstance(data.get(key, ""), str) for key in fields)
+            or not data.get("saved_at", "").strip()):
+        raise ValueError("invalid WIP fields")
+    return data
 
 
 def _stage_wip(path: Path, raw: bytes) -> None:

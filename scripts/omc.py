@@ -573,6 +573,7 @@ def main() -> int:
 
     state_status = state_sub.add_parser("status", help="Show current state summary.")
     state_status.add_argument("--target", type=Path, default=Path.cwd(), help="Target repository root.")
+    state_status.add_argument("--resume", action="store_true", help="Show WIP, ledger and Git status together, read-only.")
     state_status.add_argument("--superpowers-ledger", type=Path, help="Explicit Superpowers progress.md path within the repository.")
 
     state_complete = state_sub.add_parser("complete", help="Record a verified receipt for the latest commit.")
@@ -1191,6 +1192,8 @@ def main() -> int:
             return _run_script(hook_script, ["post_compact", "--target", str(args.target)])
         if args.state_command == "status":
             forwarded = ["status", "--target", str(args.target)]
+            if args.resume:
+                forwarded.append("--resume")
             if args.superpowers_ledger is not None:
                 forwarded.append("--superpowers-ledger=" + str(args.superpowers_ledger))
             return _run_script(state_script, forwarded)

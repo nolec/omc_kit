@@ -29,6 +29,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+if __name__ == "__main__" and sys.argv[1:2] == ["status"]:
+    sys.dont_write_bytecode = True
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import omc_utils  # noqa: E402
 import omc_review_snapshot  # noqa: E402
@@ -1941,14 +1944,18 @@ def _persist_v2_capture_status_best_effort(
         return session
 
 
-def _git_scope_snapshot(project_root: Path) -> dict[str, list[str]] | None:
+def _git_scope_snapshot(
+    project_root: Path, *, git_env: dict[str, str] | None = None,
+    status_options: tuple[str, ...] = (),
+) -> dict[str, list[str]] | None:
     try:
         proc = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-C", str(project_root), "status", "--porcelain=v1", "-z"],
+            ["git", "-c", "core.fsmonitor=false", "-C", str(project_root),
+             "status", "--porcelain=v1", "-z", *status_options],
             check=False,
             capture_output=True,
             timeout=5,
-            env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'},
+            env={**(os.environ if git_env is None else git_env), "GIT_OPTIONAL_LOCKS": "0"},
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1959,6 +1966,7 @@ def _git_scope_snapshot(project_root: Path) -> dict[str, list[str]] | None:
     unstaged: list[str] = []
     omc_artifacts: list[str] = []
     untracked: list[str] = []
+    unmerged: list[str] = []
 
     records = iter(proc.stdout.split(b'\0'))
     for raw_line in records:
@@ -1975,6 +1983,8 @@ def _git_scope_snapshot(project_root: Path) -> dict[str, list[str]] | None:
         if status_code == "??":
             untracked.append(path)
             continue
+        if status_code in {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}:
+            unmerged.append(path)
         if status_code[0] != " ":
             staged.append(path)
         if len(status_code) > 1 and status_code[1] != " ":
@@ -1985,6 +1995,7 @@ def _git_scope_snapshot(project_root: Path) -> dict[str, list[str]] | None:
         "unstaged": sorted(dict.fromkeys(unstaged)),
         "omc_artifacts": sorted(dict.fromkeys(omc_artifacts)),
         "untracked": sorted(dict.fromkeys(untracked)),
+        "unmerged": sorted(dict.fromkeys(unmerged)),
     }
 
 
@@ -3895,6 +3906,32 @@ def compact_state(project_root: Path, *, keep_entries: int = 25) -> dict[str, ob
         }
 
 
+_LEDGER_EXIT_CODES = {"INCLUDED": 0, "NOT_INCLUDED": 1, "UNKNOWN": 2}
+
+
+def _status_git_env() -> dict[str, str] | None:
+    if any(key in os.environ for key in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    )):
+        return None
+    # Ignore command-level config inherited from Codex for the selected checkout.
+    env = {
+        key: value for key, value in os.environ.items()
+        if key not in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+        and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def _status_git(root: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "--no-replace-objects", "--no-optional-locks", "-C", str(root), *args],
+        capture_output=True, timeout=5, check=False, env=env,
+    )
+
+
 def superpowers_ledger_status(root: Path, ledger: Path) -> dict[str, object]:
     """Check the last recorded completion against the selected repository."""
     report: dict[str, object] = {"status": "UNKNOWN", "ledger": str(ledger)}
@@ -3921,26 +3958,12 @@ def superpowers_ledger_status(root: Path, ledger: Path) -> dict[str, object]:
             return {**report, "reason": "last_completion_range_invalid"}
         task, base_prefix, end_prefix = match.groups()
         report.update(task=task, recorded_base=base_prefix, recorded_end=end_prefix)
-        if any(key in os.environ for key in (
-            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
-        )):
+        env = _status_git_env()
+        if env is None:
             return {**report, "reason": "git_environment_override"}
 
-        # Compare the selected checkout without Git -c settings inherited from Codex.
-        env = {
-            key: value for key, value in os.environ.items()
-            if key not in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
-            and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
-        }
-        env.update(GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
-
         def git(*args: str) -> subprocess.CompletedProcess:
-            return subprocess.run(
-                ["git", "--no-replace-objects", "--no-optional-locks", "-C", str(root), *args],
-                capture_output=True, timeout=5, check=False,
-                env=env,
-            )
+            return _status_git(root, env, *args)
 
         def output(*args: str) -> bytes:
             result = git(*args)
@@ -3976,6 +3999,81 @@ def superpowers_ledger_status(root: Path, ledger: Path) -> dict[str, object]:
         return {**report, "status": "NOT_INCLUDED"}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {**report, "reason": "ledger_or_git_unavailable"}
+
+
+def _resume_wip(root: Path, path: Path) -> tuple[str, dict[str, str] | None]:
+    from omc_context_save import _decode_wip
+
+    try:
+        raw = _status_read_bytes(path, root)
+        if raw is None:
+            return "없음", None
+        memo = _decode_wip(raw)
+        return f'저장됨 ({json.dumps(memo["saved_at"], ensure_ascii=False)})', memo
+    except (OSError, ValueError, RecursionError):
+        return "손상 또는 읽기 불가", None
+
+
+def _print_resume_status(root: Path, ledger: Path | None) -> int:
+    from omc_context_save import _previous_path, _restore_history
+
+    path = root / ".omc/wip/latest.json"
+    latest_status, latest = _resume_wip(root, path)
+    previous_status, previous = _resume_wip(root, _previous_path(path))
+    print(f"작업 재개 상태: {root}")
+    print(f"- 최신 WIP: {latest_status}")
+    print(f"- 이전 WIP: {previous_status}")
+
+    env = _status_git_env()
+    is_root = False
+    if env is not None:
+        try:
+            top = _status_git(root, env, "rev-parse", "--show-toplevel")
+            is_root = top.returncode == 0 and top.stdout == os.fsencode(root) + b"\n"
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    memo = latest if latest is not None else previous
+    saved = memo.get("commit", "") if memo is not None else ""
+    head, relationship = _restore_history(root, saved, ignore_command_config=True) if is_root else ("", "확인 불가")
+    print(f"- 현재 HEAD: {head or '확인 불가'}")
+    if memo is not None:
+        memo_label = "최신 WIP" if latest is not None else "이전 WIP"
+        saved_label = saved if re.fullmatch(r"[a-f0-9]{4,64}", saved) else "확인 불가"
+        restore = "restore" if latest is not None else "restore --previous"
+        print(f"- 저장 커밋과 현재 HEAD ({memo_label}): {relationship} (저장 커밋: {saved_label})")
+        print(f"- 메모 보기: python3 scripts/omc_context_save.py {restore}")
+
+    ledger_code = 0
+    if ledger is None:
+        print("- Superpowers 원장: 미지정")
+    else:
+        print(f"- 원장 경로: {json.dumps(str(ledger), ensure_ascii=False)}")
+        report = superpowers_ledger_status(root, ledger)
+        ledger_state = report["status"]
+        if ledger_state == "UNKNOWN":
+            print(f'- Superpowers 원장: UNKNOWN ({report["reason"]})')
+        else:
+            print(f'- Superpowers 원장: {ledger_state} (Task {report["task"]}, '
+                  f'{report["recorded_base"]}..{report["recorded_end"]})')
+        ledger_code = _LEDGER_EXIT_CODES[ledger_state]
+
+    scope = None
+    if is_root and env is not None and "GIT_INDEX_FILE" not in env:
+        scope = _git_scope_snapshot(
+            root, git_env=env, status_options=("--untracked-files=all", "--ignore-submodules=none"),
+        )
+    if scope is None:
+        print("- Git 변경: 확인 불가")
+        return 2
+    unmerged = set(scope["unmerged"])
+    staged = set(scope["staged"]) - unmerged
+    unstaged = set(scope["unstaged"]) - unmerged
+    print(f'- Git 변경: staged {len(staged)} / unstaged {len(unstaged)} '
+          f'/ 양쪽 {len(staged & unstaged)} / untracked {len(scope["untracked"])}')
+    if unmerged:
+        print(f"- 미해결 병합 충돌: {len(unmerged)}")
+    return ledger_code
 
 
 def status(project_root: Path) -> str:
@@ -4341,6 +4439,7 @@ def _parser() -> argparse.ArgumentParser:
 
     status_cmd = sub.add_parser("status", help="Show current state summary.")
     status_cmd.add_argument("--target", type=Path, default=Path.cwd(), help="Target repository root.")
+    status_cmd.add_argument("--resume", action="store_true", help="Show WIP, ledger and Git status together, read-only.")
     status_cmd.add_argument("--superpowers-ledger", type=Path, help="Explicit Superpowers progress.md path within the repository.")
 
     complete = sub.add_parser("complete", help="Record a verified receipt for the latest commit.")
@@ -4493,10 +4592,12 @@ def main() -> int:
         return 0
 
     if args.command == "status":
+        if args.resume:
+            return _print_resume_status(args.target.resolve(), args.superpowers_ledger)
         if args.superpowers_ledger is not None:
             report = superpowers_ledger_status(args.target.resolve(), args.superpowers_ledger)
             print(json.dumps(report, ensure_ascii=True, sort_keys=True))
-            return {"INCLUDED": 0, "NOT_INCLUDED": 1, "UNKNOWN": 2}[report["status"]]
+            return _LEDGER_EXIT_CODES[report["status"]]
         print(status(omc_utils.project_root(args.target)))
         return 0
 

@@ -33,7 +33,11 @@ def test_restore_compares_saved_commit_without_changing_wip(tmp_path, case, expe
     if case == "unknown":
         saved = "missing"
     wip = tmp_path / "wip.json"
-    wip.write_text(json.dumps({"commit": saved, "remaining": "saved action"}))
+    wip.write_text(json.dumps({
+        "saved_at": "2026-12-01T12:00:00+00:00",
+        "commit": saved,
+        "remaining": "saved action",
+    }))
     before = wip.read_bytes(), wip.stat().st_mtime_ns
     result = subprocess.run(
         [sys.executable, "-B", str(SCRIPT), "restore"],

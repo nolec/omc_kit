@@ -333,3 +333,140 @@ def test_status_does_not_follow_symlinked_lifecycle_slot(tmp_path):
     except OSError: pytest.skip('symlink unavailable')
     output=invoke(target).stdout
     assert 'lifecycle: FROZEN' not in output and '확인 불가' in output
+
+
+@pytest.mark.parametrize("memo_state", ["latest", "damaged", "missing", "symlink", "diverged"])
+def test_resume_reports_wip_ledger_and_git_without_writes(tmp_path, memo_state):
+    target = tmp_path / "repo"
+    target.mkdir()
+    init_git(target)
+    git(target, "config", "user.name", "Test")
+    git(target, "config", "user.email", "test@example.invalid")
+    tracked = target / "tracked.txt"
+    tracked.write_text("base")
+    git(target, "add", "tracked.txt")
+    git(target, "commit", "-qm", "baseline")
+    base = git(target, "rev-parse", "HEAD").stdout.strip()
+    git(target, "commit", "--allow-empty", "-qm", "complete task 1")
+    head = git(target, "rev-parse", "HEAD").stdout.strip()
+    if memo_state == "diverged":
+        git(target, "checkout", "--quiet", "--detach", base)
+    tracked.write_text("staged")
+    git(target, "add", "tracked.txt")
+    tracked.write_text("staged and unstaged")
+
+    ledger = target / "progress.md"
+    ledger.write_text(
+        "# SDD ledger — plan: docs/example.md\n"
+        f"Task 1: complete (commits {base}..{head}, tests: pytest)\n"
+    )
+    memo = target / ".omc/wip/latest.json"
+    memo.parent.mkdir(parents=True)
+    (target / ".git/info/exclude").write_text(".omc/wip/\n")
+    previous = memo.with_name("latest.previous.json")
+    previous.write_text(json.dumps({"saved_at": "2026-12-01T12:00:00+00:00", "commit": base}))
+    if memo_state in ("latest", "diverged"):
+        memo.write_text(json.dumps({
+            "saved_at": "2026-12-02T12:00:00+00:00", "commit": head,
+            "remaining": "UNVERIFIED_TASK_FROM_MEMO",
+        }))
+    elif memo_state == "damaged":
+        memo.write_text("{broken")
+    elif memo_state == "symlink":
+        memo.symlink_to(previous)
+
+    before = snapshot(target)
+    result = subprocess.run(
+        [sys.executable, str(CLI), "state", "status", "--target", str(target),
+         "--resume", "--superpowers-ledger", ledger.name],
+        cwd=target, capture_output=True, text=True,
+        env={**os.environ, "GIT_CONFIG_PARAMETERS": "invalid command configuration"},
+    )
+    diverged = memo_state == "diverged"
+    assert result.returncode == (1 if diverged else 0), result.stderr
+    output = result.stdout
+    assert str(target.resolve()) in output
+    assert f"현재 HEAD: {base if diverged else head}" in output
+    assert "이전 WIP: 저장됨" in output
+    if memo_state in ("latest", "diverged"):
+        assert "최신 WIP: 저장됨" in output
+        relation = "현재 이력에 없음" if diverged else "같은 지점"
+        assert f"저장 커밋과 현재 HEAD (최신 WIP): {relation}" in output
+    else:
+        expected = "없음" if memo_state == "missing" else "손상 또는 읽기 불가"
+        assert f"최신 WIP: {expected}" in output
+        assert "저장 커밋과 현재 HEAD (이전 WIP): 현재 이력이 앞섬" in output
+        assert "restore --previous" in output
+    assert "UNVERIFIED_TASK_FROM_MEMO" not in output
+    ledger_state = "NOT_INCLUDED" if diverged else "INCLUDED"
+    assert f"Superpowers 원장: {ledger_state} (Task 1" in output
+    assert "Git 변경: staged 1 / unstaged 1 / 양쪽 1 / untracked 1" in output
+    assert snapshot(target) == before
+
+
+@pytest.mark.parametrize("ledger_requested", [False, True])
+def test_resume_distinguishes_missing_wip_and_missing_or_unselected_ledger(tmp_path, ledger_requested):
+    init_git(tmp_path)
+    arguments = ["--superpowers-ledger", "missing.md"] if ledger_requested else []
+    before = snapshot(tmp_path)
+    result = subprocess.run(
+        [sys.executable, str(CLI), "state", "status", "--target", str(tmp_path),
+         "--resume", *arguments], capture_output=True, text=True,
+    )
+    assert result.returncode == (2 if ledger_requested else 0), result.stderr
+    assert "최신 WIP: 없음" in result.stdout
+    assert "이전 WIP: 없음" in result.stdout
+    assert "현재 HEAD: 확인 불가" in result.stdout
+    expected = "UNKNOWN (ledger_missing)" if ledger_requested else "미지정"
+    assert f"Superpowers 원장: {expected}" in result.stdout
+    assert "Git 변경: staged 0 / unstaged 0 / 양쪽 0 / untracked 0" in result.stdout
+    assert snapshot(tmp_path) == before
+
+
+def test_resume_counts_untracked_files_even_when_git_status_hides_them(tmp_path):
+    init_git(tmp_path)
+    git(tmp_path, "config", "status.showUntrackedFiles", "no")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / "a.txt").write_text("a")
+    (nested / "b.txt").write_text("b")
+    before = snapshot(tmp_path)
+
+    result = subprocess.run(
+        [sys.executable, str(CLI), "state", "status", "--target", str(tmp_path), "--resume"],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Git 변경: staged 0 / unstaged 0 / 양쪽 0 / untracked 2" in result.stdout
+    assert snapshot(tmp_path) == before
+
+
+def test_resume_reports_merge_conflicts_separately_from_ordinary_changes(tmp_path):
+    init_git(tmp_path)
+    git(tmp_path, "config", "user.name", "Test")
+    git(tmp_path, "config", "user.email", "test@example.invalid")
+    tracked = tmp_path / "conflict.txt"
+    tracked.write_text("base\n")
+    git(tmp_path, "add", tracked.name)
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "checkout", "-qb", "other")
+    tracked.write_text("other\n")
+    git(tmp_path, "commit", "-qam", "other")
+    git(tmp_path, "checkout", "-q", "-")
+    tracked.write_text("current\n")
+    git(tmp_path, "commit", "-qam", "current")
+    merge = subprocess.run(["git", "-C", str(tmp_path), "merge", "other"], capture_output=True)
+    assert merge.returncode == 1
+    assert git(tmp_path, "status", "--porcelain=v1").stdout == "UU conflict.txt\n"
+    before = snapshot(tmp_path)
+
+    result = subprocess.run(
+        [sys.executable, str(CLI), "state", "status", "--target", str(tmp_path), "--resume"],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Git 변경: staged 0 / unstaged 0 / 양쪽 0 / untracked 0" in result.stdout
+    assert "미해결 병합 충돌: 1" in result.stdout
+    assert snapshot(tmp_path) == before
