@@ -14,7 +14,11 @@ import json
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 
 import omc_install_audit
 from omc_hook_contract import inspect_wip_notice_hooks
@@ -90,6 +94,30 @@ def _run_status(project_root: Path) -> tuple[bool, str]:
         return False, "existing state is invalid"
     return True, "\n".join(f"{key}: {data.get(key)}" for key in (
         "latest_confirmed_session_id", "latest_pending_session_id"))
+
+
+def _wip_notice_diagnosis(root: Path, registration: str) -> str:
+    delivery = "Codex App 전달 미확인"
+    if registration == "disabled":
+        return f"프로젝트 훅 미등록 · {delivery}"
+
+    try:
+        scripts = root.resolve() / "scripts"
+        needed = (scripts / "omc_wip_notice.py", scripts / "omc_context_save.py")
+        if any(not path.is_file() or path.resolve() != path for path in needed):
+            local = "알림에 필요한 파일 없음 또는 로컬 경로 불일치"
+        else:
+            from omc_wip_notice import inspect_notice_readiness
+
+            local = {
+                "worktree_unavailable": "Git 작업 트리 루트 확인 불가",
+                "missing": "최신 WIP 없음",
+                "unreadable": "최신 WIP 손상 또는 읽기 불가",
+                "ready": "새 세션 알림 생성 조건 충족",
+            }[inspect_notice_readiness(root)]
+    except (ImportError, OSError, RuntimeError):
+        local = "알림 생성 조건 확인 불가"
+    return f"프로젝트 훅 등록됨 · {local} · {delivery}"
 
 
 def _installation_readiness(project_root: Path) -> dict[str, object]:
@@ -247,9 +275,13 @@ def _build_checks(root: Path) -> list[Check]:
 
     try:
         wip_notice = inspect_wip_notice_hooks(root)
-        checks.append(Check("Codex OMC WIP notice", True, detail=wip_notice))
     except (OSError, ValueError) as exc:
         checks.append(Check("Codex OMC WIP notice", False, detail=str(exc)))
+    else:
+        checks.append(Check("Codex OMC WIP notice", True, detail=wip_notice))
+        checks.append(Check(
+            "Codex WIP 알림 진단", False, detail=_wip_notice_diagnosis(root, wip_notice), optional=True,
+        ))
 
     # ── Agent Skills (.agents/skills/ — Codex) ──────────────────────────────
     codex_skills_dir = root / ".agents" / "skills"
@@ -358,12 +390,11 @@ def _build_checks(root: Path) -> list[Check]:
 
 
     # ── Python 버전 (>= 3.8) ─────────────────────────────────────────────────
-    import sys as _sys
-    py_ok = _sys.version_info >= (3, 8)
+    py_ok = sys.version_info >= (3, 8)
     checks.append(Check(
-        f"Python >= 3.8 ({_sys.version.split()[0]})",
+        f"Python >= 3.8 ({sys.version.split()[0]})",
         py_ok,
-        detail=f"현재: {_sys.version.split()[0]}",
+        detail=f"현재: {sys.version.split()[0]}",
     ))
 
     # ── 외부 CLI 도구 ───────────────────────────────────────────────────────

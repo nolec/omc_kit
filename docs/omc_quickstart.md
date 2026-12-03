@@ -53,6 +53,8 @@ python3 scripts/omc.py setup --target . --without-wip-notice
 
 현재 worktree에 유효한 작업 메모가 있으면 Codex에 저장 커밋과 현재 HEAD의 관계를 한 줄로 전달합니다. 메모 복원과 Superpowers 원장 대조는 위 순서를 따릅니다.
 
+알림이 안 보이면 `python3 scripts/omc_doctor.py --target .`의 **Codex WIP 알림 진단**을 확인하세요. 프로젝트 훅 등록 여부와 현재 작업 트리에서 새 세션 알림을 생성할 조건을 표시합니다. `Codex App 전달 미확인` 상태에서 조건이 충족됐다면, 앱 설정의 훅 검토 화면에서 OMC 훅을 확인한 뒤 같은 작업 트리에서 새 세션을 여세요.
+
 ## 현재 지원 범위
 
 OMC는 Codex Agent Skills(`.agents/skills`)와 공통 CLI를 지원합니다. Claude Code·Gemini CLI·Antigravity·Cursor 전용 설치 지원은 종료됐습니다. 기본 설치에서 OMC 자동 훅은 꺼져 있습니다. 이 문서의 작업 메모 알림은 프로젝트별로 켤 수 있습니다.
