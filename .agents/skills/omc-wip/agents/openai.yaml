@@ -1,0 +1,4 @@
+interface:
+  display_name: "OMC 작업 메모"
+  short_description: "현재 작업 메모를 저장하거나 원장과 Git을 대조해 복원합니다"
+  default_prompt: "$omc-wip 스킬로 지금까지 한 일과 다음에 할 일을 저장해줘."
