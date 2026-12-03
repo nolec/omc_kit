@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import re
 
+from omc_setup_gitignore import git_deleted_host_docs
+
 BASE = Path(__file__).resolve().parent.parent
 _TEMPLATES = BASE / 'templates'
 ROOT = _TEMPLATES if (not (BASE/'.omc/install-source.json').exists()
@@ -65,7 +67,21 @@ def _check_file(num: int, label: str, path: Path) -> tuple[dict, bytes | None]:
     return dict(num=num, label=label, path=path, ok=True, reason=''), data
 
 
-def check_skill(skill: str, verbose: bool = True) -> list[dict]:
+def _check_agents() -> dict:
+    path = ROOT/'AGENTS.md'
+    result = _check_file(3, 'Codex 공통 지침', path)[0]
+    if ROOT == _TEMPLATES or path.exists() or path.is_symlink():
+        return result
+    try:
+        deleted = 'AGENTS.md' in git_deleted_host_docs(ROOT)
+    except (OSError, ValueError):
+        return result
+    if deleted:
+        result.update(ok=None, skip=True, reason='AGENTS.md: 프로젝트의 Git 삭제 상태를 유지했습니다.')
+    return result
+
+
+def check_skill(skill: str, verbose: bool = True, *, agents_result: dict | None = None) -> list[dict]:
     """Check actual Codex discovery surfaces, plus any explicitly declared SSOT."""
     if not re.fullmatch(r'omc-[a-z0-9][a-z0-9-]*', skill):
         return [dict(num=1, label='Codex skill name', path=None, ok=False, reason='invalid skill name')]
@@ -90,7 +106,7 @@ def check_skill(skill: str, verbose: bool = True) -> list[dict]:
             skill_result.update(ok=False, reason=f'invalid Codex frontmatter: {error}')
     results = [skill_result,
         _check_file(2, 'Codex CLI 공통 참조', ROOT/'.codex/commands/omc-commands.md')[0],
-        _check_file(3, 'Codex 공통 지침', ROOT/'AGENTS.md')[0],
+        agents_result if agents_result is not None else _check_agents(),
     ]
     # Static reference tables need not enumerate every discoverable skill.
     try:
@@ -177,8 +193,9 @@ def main() -> int:
         parser.print_help()
         return 0
     failures = 0
+    agents_result = _check_agents()
     for skill in skills:
-        results = check_skill(skill)
+        results = check_skill(skill, agents_result=agents_result)
         print_report(skill, results, args.fix_hint)
         failures += sum(r['ok'] is False for r in results)
     return 1 if failures else 0

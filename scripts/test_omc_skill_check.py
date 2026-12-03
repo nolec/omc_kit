@@ -63,6 +63,26 @@ def test_missing_required_codex_surface_fails(target, relative):
     assert run(target, 'omc-review').returncode == 1
 
 
+@pytest.mark.parametrize("staged", [False, True])
+def test_git_deleted_agents_is_an_optional_surface(target, staged):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=target, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-f", "--", "AGENTS.md")
+    git("-c", "user.name=OMC", "-c", "user.email=omc@example.invalid",
+        "commit", "-qm", "Track project instructions")
+    if staged:
+        git("rm", "--", "AGENTS.md")
+    else:
+        (target / "AGENTS.md").unlink()
+
+    result = run(target, "--all")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "AGENTS.md: 프로젝트의 Git 삭제 상태" in result.stdout
+    assert not (target / "AGENTS.md").exists()
+
+
 def test_discovery_does_not_require_every_skill_in_static_reference_tables(target):
     (target/'.codex/commands/omc-commands.md').write_text('# Codex reference\n')
     (target/'AGENTS.md').write_text('# Codex instructions\n')
