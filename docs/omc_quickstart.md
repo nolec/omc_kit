@@ -56,6 +56,14 @@ python3 scripts/omc.py setup --target . --without-wip-notice
 
 알림이 안 보이면 `python3 scripts/omc_doctor.py --target .`의 **Codex WIP 알림 진단**을 확인하세요. 프로젝트 훅 등록 여부와 현재 작업 트리에서 새 세션 알림을 생성할 조건을 표시합니다. `Codex App 전달 미확인` 상태에서 조건이 충족됐다면, 앱 설정의 훅 검토 화면에서 OMC 훅을 확인한 뒤 같은 작업 트리에서 새 세션을 여세요.
 
+### 새 Codex 세션에서 알림 수신 확인하기
+
+같은 작업 트리에 WIP를 저장한 뒤 새 Codex 세션을 열고, 첫 메시지에서 수신 여부만 물어보세요.
+
+> 이 세션의 첫 응답 전까지 OMC WIP 알림을 받았는지 확인해 주세요. 이미 받은 추가 컨텍스트만 확인하고, 받았다면 `WIP 알림 수신 확인`, 확인할 수 없다면 `WIP 알림 수신 미확인`이라고만 답해 주세요.
+
+채팅 답변과 예상이 엇갈리면 해당 세션의 로그를 읽기 전용으로 확인하세요. 로컬 기본 저장소를 쓰는 경우 `~/.codex/sessions/`에서 세션 ID가 붙은 `rollout-*.jsonl`을 찾을 수 있습니다. 첫 응답이나 도구 호출 전에 `이 worktree에 저장된 작업 메모가 있습니다`로 시작하는 메시지가 추가 컨텍스트에 기록돼 있으면, 그 세션에 알림이 전달된 것입니다.
+
 ## 현재 지원 범위
 
 OMC는 Codex Agent Skills(`.agents/skills`)와 공통 CLI를 지원합니다. Claude Code·Gemini CLI·Antigravity·Cursor 전용 설치 지원은 종료됐습니다. 기본 설치에서 OMC 자동 훅은 꺼져 있습니다. 이 문서의 작업 메모 알림은 프로젝트별로 켤 수 있습니다.
