@@ -175,6 +175,29 @@ def test_repeated_saves_retain_exactly_the_previous_memo(wip_fixture):
             assert previous.read_bytes() == captured
 
 
+@pytest.mark.parametrize("broken", [b"{", b"[]", b"{}", b'{"saved_at":"date","remaining":[]}', b"\xff"])
+def test_corrupt_latest_is_preserved_and_previous_can_be_read(wip_fixture, broken):
+    wip, env = wip_fixture
+    previous = wip.with_name("latest.previous.json")
+    assert _run("save", "--remaining", "보관한 메모", env=env).returncode == 0
+    original = wip.read_bytes()
+    previous.write_bytes(original)
+    wip.write_bytes(broken)
+    for action in ("restore", "status", "save"):
+        result = _run(action, env=env)
+        assert result.returncode == 1
+        assert "손상" in result.stdout + result.stderr
+        assert "Traceback" not in result.stderr
+        assert "latest.previous.json" in result.stdout + result.stderr
+        assert wip.read_bytes() == broken
+        assert previous.read_bytes() == original
+    result = _run("restore", "--previous", env=env)
+    assert result.returncode == 0, result.stderr
+    assert "이전" in result.stdout and "보관한 메모" in result.stdout
+    assert wip.read_bytes() == broken
+    assert previous.read_bytes() == original
+
+
 def test_failed_latest_publication_retains_both_saved_versions(wip_fixture, monkeypatch, capsys):
     import omc_context_save
 

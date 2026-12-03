@@ -28,6 +28,8 @@
    python3 scripts/omc_context_save.py restore
    ```
 
+   다시 저장하면 직전에 저장한 메모 한 개가 `.omc/wip/latest.previous.json`에 남습니다. 이전 메모는 `python3 scripts/omc_context_save.py restore --previous`로 읽을 수 있습니다. 최신 메모가 손상됐다면 별도로 보관한 뒤 다시 저장하세요. 복원 명령은 두 메모를 읽기만 합니다.
+
 3. **Superpowers 원장과 현재 Git 상태를 대조합니다.** 아래 `PLAN`을 해당 계획의 실제 디렉터리 이름으로 바꿉니다. 원장의 마지막 완료 범위가 `INCLUDED`인지 확인하고, 현재 브랜치와 staged·unstaged 변경을 살펴봅니다. `NOT_INCLUDED` 또는 `UNKNOWN`이면 브랜치와 커밋 이력을 먼저 확인합니다.
 
    ```bash

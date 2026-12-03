@@ -3,7 +3,7 @@ omc_context_save.py — WIP 작업 컨텍스트 구조화 저장/복원
 
 사용법:
   python3 scripts/omc_context_save.py save [--decisions "..."] [--remaining "..."] [--failed "..."]
-  python3 scripts/omc_context_save.py restore
+  python3 scripts/omc_context_save.py restore [--previous]
   python3 scripts/omc_context_save.py status
 """
 from __future__ import annotations
@@ -183,6 +183,16 @@ def _save_wip(wip: Path, raw: bytes) -> None:
     finally:
         os.close(directory)
 
+
+def _print_previous_hint(wip: Path) -> None:
+    previous = _previous_path(wip)
+    try:
+        if _read_wip(previous) is not None:
+            print(f"  이전 메모 보기 → python3 scripts/omc_context_save.py restore --previous ({previous})")
+    except (OSError, ValueError):
+        pass
+
+
 def cmd_save(
     root: Path,
     decisions: str = "",
@@ -205,6 +215,7 @@ def cmd_save(
         _save_wip(wip, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
     except ValueError as error:
         print(f"[WIP] 저장 실패. 기존 메모가 손상됐습니다. {error}", file=sys.stderr)
+        _print_previous_hint(wip)
         return 1
     except OSError as error:
         print(f"[WIP] 저장 실패. {error}", file=sys.stderr)
@@ -219,16 +230,26 @@ def cmd_save(
     return 0
 
 
-def cmd_restore(root: Path) -> int:
+def cmd_restore(root: Path, *, previous: bool = False) -> int:
     wip = _wip_path(root)
-    if not wip.exists():
+    path = _previous_path(wip) if previous else wip
+    try:
+        loaded = _read_wip(path)
+    except (OSError, ValueError):
+        print(f"[WIP] 메모가 손상됐거나 읽을 수 없습니다. {path}", file=sys.stderr)
+        if not previous:
+            _print_previous_hint(wip)
+        return 1
+    if loaded is None:
         print("[WIP] 저장된 컨텍스트가 없습니다.")
-        print("      힌트: python3 scripts/omc_context_save.py save 로 저장하세요.")
+        if not previous:
+            _print_previous_hint(wip)
+            print("      힌트: python3 scripts/omc_context_save.py save 로 저장하세요.")
         return 1
 
-    data: dict = json.loads(wip.read_text(encoding="utf-8"))
+    _, data = loaded
     print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-    print("WIP 컨텍스트 복원")
+    print("이전 WIP 컨텍스트 복원" if previous else "WIP 컨텍스트 복원")
     print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
     saved_at = data.get("saved_at", "")
     branch = data.get("branch", "")
@@ -259,10 +280,17 @@ def cmd_restore(root: Path) -> int:
 
 def cmd_status(root: Path) -> int:
     wip = _wip_path(root)
-    if not wip.exists():
+    try:
+        loaded = _read_wip(wip)
+    except (OSError, ValueError):
+        print(f"[WIP] 메모가 손상됐거나 읽을 수 없습니다. {wip}", file=sys.stderr)
+        _print_previous_hint(wip)
+        return 1
+    if loaded is None:
         print("[WIP] 저장된 컨텍스트 없음")
+        _print_previous_hint(wip)
         return 0
-    data: dict = json.loads(wip.read_text(encoding="utf-8"))
+    _, data = loaded
     saved_at = data.get("saved_at", "?")
     branch = data.get("branch", "?")
     remaining = data.get("remaining", "없음")
@@ -284,7 +312,8 @@ def main() -> None:
     p_save.add_argument("--remaining", default="", help="남은 작업")
     p_save.add_argument("--failed", default="", help="실패한 접근 방법")
 
-    sub.add_parser("restore", help="저장된 컨텍스트를 출력합니다")
+    p_restore = sub.add_parser("restore", help="저장된 컨텍스트를 출력합니다")
+    p_restore.add_argument("--previous", action="store_true", help="직전 메모를 읽기 전용으로 출력")
     sub.add_parser("status", help="간단한 WIP 상태를 출력합니다")
 
     args = parser.parse_args()
@@ -298,7 +327,7 @@ def main() -> None:
             failed_approaches=args.failed,
         ))
     elif args.cmd == "restore":
-        raise SystemExit(cmd_restore(root))
+        raise SystemExit(cmd_restore(root, previous=args.previous))
     elif args.cmd == "status":
         raise SystemExit(cmd_status(root))
     else:
