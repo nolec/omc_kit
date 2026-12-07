@@ -366,40 +366,40 @@ class TestSkillTemplateSsot(unittest.TestCase):
             self.assertEqual((target / files[1]).read_bytes(), local)
             self.assertEqual(entries[files[1]]["policy"], "preserve")
 
-    def test_non_force_refreshes_verified_quickstart_and_preserves_local_edit(self):
+    def test_non_force_refreshes_receipt_verified_guides_and_preserves_local_edits(self):
         root = Path(__file__).resolve().parent.parent
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp).resolve()
-            path = "docs/omc_quickstart.md"
-            quickstart = target / path
-            receipt_path = target / ".omc/install-receipt.json"
-            command = [sys.executable, str(root / "scripts/install.py"), "--target", str(target)]
+        for path in ("docs/omc_quickstart.md", "docs/next_project_pack.md"):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp).resolve()
+                guide = target / path
+                receipt_path = target / ".omc/install-receipt.json"
+                command = [sys.executable, str(root / "scripts/install.py"), "--target", str(target)]
 
-            def install():
-                result = subprocess.run(command, input="", capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                return json.loads(receipt_path.read_text())["entries"][path]
+                def install():
+                    result = subprocess.run(command, input="", capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    return json.loads(receipt_path.read_text())["entries"][path]
 
-            install()
-            receipt = json.loads(receipt_path.read_text())
-            original = b"# Earlier OMC Quickstart\r\n"
-            quickstart.write_bytes(original)
-            old_hash = hashlib.sha256(original).hexdigest()
-            receipt["entries"][path].update(source_sha256=old_hash, target_sha256=old_hash)
-            receipt_path.write_text(json.dumps(receipt))
+                install()
+                receipt = json.loads(receipt_path.read_text())
+                original = b"# Earlier OMC guide\r\n"
+                guide.write_bytes(original)
+                old_hash = hashlib.sha256(original).hexdigest()
+                receipt["entries"][path].update(source_sha256=old_hash, target_sha256=old_hash)
+                receipt_path.write_text(json.dumps(receipt))
 
-            entry = install()
-            self.assertEqual(quickstart.read_bytes(), (root / path).read_bytes())
-            self.assertEqual(entry["change"], "changed_by_setup")
-            self.assertTrue(entry["setup_created"])
-            self.assertEqual(entry["source_sha256"], entry["target_sha256"])
-            self.assertEqual(install()["change"], "unchanged")
+                entry = install()
+                self.assertEqual(guide.read_bytes(), (root / path).read_bytes())
+                self.assertEqual(entry["change"], "changed_by_setup")
+                self.assertTrue(entry["setup_created"])
+                self.assertEqual(entry["source_sha256"], entry["target_sha256"])
+                self.assertEqual(install()["change"], "unchanged")
 
-            local = quickstart.read_bytes() + b"\nProject notes.\r\n"
-            quickstart.write_bytes(local)
-            self.assertEqual(install()["policy"], "preserve")
-            self.assertEqual(install()["policy"], "preserve")
-            self.assertEqual(quickstart.read_bytes(), local)
+                local = guide.read_bytes() + b"\nProject notes.\r\n"
+                guide.write_bytes(local)
+                self.assertEqual(install()["policy"], "preserve")
+                self.assertEqual(install()["policy"], "preserve")
+                self.assertEqual(guide.read_bytes(), local)
 
     def test_refreshes_only_verified_ship_guides_and_preserves_project_files(self):
         root = Path(__file__).resolve().parent.parent
@@ -455,32 +455,33 @@ class TestSkillTemplateSsot(unittest.TestCase):
                     if case == "hardlink":
                         self.assertEqual((target / name).with_suffix(".linked").read_bytes(), old)
 
-    def test_install_preserves_project_owned_quickstart(self):
+    def test_install_preserves_project_owned_guides(self):
         root = Path(__file__).parent.parent
-        installer = root / "scripts" / "install.py"
+        installer = root / "scripts/install.py"
 
         for flags in ([], ["--force"]):
-            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
-                target = Path(tmp) / "target"
-                quickstart = target / "docs" / "omc_quickstart.md"
-                quickstart.parent.mkdir(parents=True)
-                original = b"project-owned\r\n"
-                quickstart.write_bytes(original)
+            for path in ("docs/omc_quickstart.md", "docs/next_project_pack.md"):
+                with self.subTest(flags=flags, path=path), tempfile.TemporaryDirectory() as tmp:
+                    target = Path(tmp) / "target"
+                    guide = target / path
+                    guide.parent.mkdir(parents=True)
+                    original = b"project-owned\r\n"
+                    guide.write_bytes(original)
 
-                result = subprocess.run(
-                    [sys.executable, str(installer), "--target", str(target), *flags],
-                    cwd=root,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(quickstart.read_bytes(), original)
+                    result = subprocess.run(
+                        [sys.executable, str(installer), "--target", str(target), *flags],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(guide.read_bytes(), original)
 
-                receipt = json.loads(
-                    (target / ".omc" / "install-receipt.json").read_text(encoding="utf-8")
-                )
-                self.assertEqual(receipt["entries"]["docs/omc_quickstart.md"]["policy"], "preserve")
+                    receipt = json.loads(
+                        (target / ".omc/install-receipt.json").read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(receipt["entries"][path]["policy"], "preserve")
 
 
 class TestInstallManifest(unittest.TestCase):

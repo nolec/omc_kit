@@ -59,7 +59,10 @@ AGENTS_ETHOS_MARKER = "## Engineering Ethos"
 AGENTS_LEGACY_END_MARKER = '> "PROCEED 판정입니다. 바로 플랜을 작성하겠습니다. [plan 내용 시작]..."'
 INSTALL_SOURCE_METADATA = Path(".omc") / "install-source.json"
 INSTALL_RECEIPT = Path(".omc") / "install-receipt.json"
-_QUICKSTART = "docs/omc_quickstart.md"
+_RECEIPT_REFRESHED_GUIDES = {
+    "docs/omc_quickstart.md",
+    "docs/next_project_pack.md",
+}
 # Exact deployed bytes at 1ed62f35. Older installers marked these guides as
 # preserved on reinstall, even when the project never edited them.
 _LEGACY_SHIP_GUIDE_HASHES = {
@@ -1169,7 +1172,7 @@ def _main() -> int:
     for name in sorted(DEPLOYED_DOCUMENTS):
         relative = f"docs/{name}"
         src = source_kit / relative
-        if relative == _QUICKSTART or relative in _LEGACY_SHIP_GUIDE_HASHES:
+        if relative in _RECEIPT_REFRESHED_GUIDES or relative in _LEGACY_SHIP_GUIDE_HASHES:
             _copy_receipt_verified_guide(src, tgt, relative, install_manifest)
         else:
             _copy(src, tgt / relative, force=force)
