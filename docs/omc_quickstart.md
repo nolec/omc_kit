@@ -11,6 +11,18 @@
 | 기존 검증에서 빠진 UI 확인 항목을 찾을 때 | Codex에서 `$omc-qa`를 호출하고 기존 테스트 결과와 실행 환경을 함께 전달합니다. |
 | 프로젝트 교훈을 찾을 때 | `python3 scripts/omc_lesson.py --target . search "키워드"`를 실행합니다. |
 
+### 같은 Codex 채팅에서 작업 목표 유지하기
+
+긴 대화에서 목표나 수정 범위를 계속 참조하려면 작업 트리마다 한 번 설정하고 Codex에서 새 훅을 검토하고 신뢰하세요. 기본 설치에서는 꺼져 있습니다.
+
+```bash
+python3 scripts/omc.py setup --target . --with-task-goal
+```
+
+설정한 뒤에는 “모바일에서 날짜만 한 줄로 표시해줘”처럼 평소대로 요청하세요. Codex가 첫 구체적인 작업 요청이나 사용자가 승인한 계획에서 목표와 범위, 완료 기준을 짧게 기록합니다. 이후 메시지와 대화 압축 뒤에 Codex가 같은 작업 기준을 다시 받습니다. 중간 질문은 기존 목표를 유지하고, “공통 스타일도 이번 작업에 포함해줘”처럼 범위를 명시하면 Codex가 기록을 갱신합니다. 이 작업을 마쳤거나 중단했다면 채팅에서 “작업 목표 종료해줘”라고 요청하세요. 종료한 목표는 이후 압축에서 전달되지 않습니다.
+
+일반 재설치는 설정을 유지합니다. 같은 작업 트리에서 `python3 scripts/omc.py setup --target . --without-task-goal`을 실행하면 이 기능만 끌 수 있습니다. 목표 기록은 해당 채팅에 연결됩니다. 새 채팅에서 작업을 이어갈 때는 아래의 WIP 복원을 사용하세요.
+
 ### 새 Codex 세션에서 중단한 작업 이어가기
 
 작업하던 채팅에서 `$omc-wip 저장`을 요청하고, 같은 작업 트리에서 새 Codex 채팅을 열어 `$omc-wip 복원`을 요청하세요. Git 변경이 없어도 다음에 이어갈 일을 메모로 남길 수 있습니다.
@@ -72,7 +84,7 @@ python3 scripts/omc.py setup --target . --without-wip-notice
 
 ## 현재 지원 범위
 
-OMC는 Codex Agent Skills(`.agents/skills`)와 공통 CLI를 지원합니다. Claude Code·Gemini CLI·Antigravity·Cursor 전용 설치 지원은 종료됐습니다. 기본 설치에서 OMC 자동 훅은 꺼져 있습니다. 이 문서의 작업 메모 알림은 프로젝트별로 켤 수 있습니다.
+OMC는 Codex Agent Skills(`.agents/skills`)와 공통 CLI를 지원합니다. Claude Code·Gemini CLI·Antigravity·Cursor 전용 설치 지원은 종료됐습니다. 기본 설치에서 OMC 자동 훅은 꺼져 있습니다. 이 문서의 작업 메모 알림과 작업 목표는 필요한 작업 트리에서 각각 켤 수 있습니다.
 
 ## OMC 단독 운영 예시
 

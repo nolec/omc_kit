@@ -21,7 +21,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import omc_install_audit
-from omc_hook_contract import inspect_wip_notice_hooks
+from omc_hook_contract import inspect_task_goal_hooks, inspect_wip_notice_hooks, task_goal_scripts_are_local
 from omc_setup_gitignore import git_deleted_host_docs
 
 
@@ -282,6 +282,16 @@ def _build_checks(root: Path) -> list[Check]:
         checks.append(Check(
             "Codex WIP 알림 진단", False, detail=_wip_notice_diagnosis(root, wip_notice), optional=True,
         ))
+
+    try:
+        task_goal = inspect_task_goal_hooks(root)
+    except (OSError, ValueError) as exc:
+        checks.append(Check("Codex OMC task goal", False, detail=str(exc)))
+    else:
+        detail = "enabled · Codex 전달 미확인" if task_goal == "enabled" else "disabled"
+        available = task_goal == "disabled" or task_goal_scripts_are_local(root)
+        checks.append(Check("Codex OMC task goal", available,
+                            detail=detail if available else "목표 훅 실행 스크립트 누락 또는 잘못된 경로"))
 
     # ── Agent Skills (.agents/skills/ — Codex) ──────────────────────────────
     codex_skills_dir = root / ".agents" / "skills"

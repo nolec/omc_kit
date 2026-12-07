@@ -16,8 +16,9 @@ from omc_git_hooks import CompletionHookResolution, resolve_completion_hook
 from omc_hook_contract import (
     HOOK_CONTRACT_MARKERS,
     HOOK_CONTRACT_SUMMARY,
+    TASK_GOAL_SCRIPTS,
     codex_hooks_disabled,
-    configure_wip_notice_hooks,
+    configure_managed_codex_hooks,
     inspect_wip_notice_hooks,
 )
 from omc_source_hash import (
@@ -684,28 +685,43 @@ def _copy_deployed_script(
     _refresh_receipt_verified_file(src, dst, rel, entry)
 
 
-def _refresh_receipt_verified_file(
-    src: Path, dst: Path, rel: str, entry: dict[str, str]
-) -> None:
-    """Refresh an existing regular file with verified ownership and content."""
+def _can_refresh_receipted_file(dst: Path, rel: str, entry: dict[str, str], installed_stat: stat.stat_result) -> bool:
     previous_hash = entry.get("previous_target_sha256")
     ownership = classify_receipt_entry_ownership(
         {"schema_version": entry.get("previous_receipt_schema_version")}, rel, entry
     )
     receipted = entry.get("policy") == "managed_exact" and ownership == "exclusive_managed"
+    return bool((receipted or entry.get("legacy_refresh")) and previous_hash
+                and installed_stat.st_nlink == 1 and _sha256_file(dst) == previous_hash)
+
+
+def _check_task_goal_script_conflicts(
+    source: Path, target: Path, manifest: dict[str, dict[str, str]]
+) -> None:
+    """Do not register an unknown command where setup must preserve a project script."""
+    for name in TASK_GOAL_SCRIPTS:
+        rel = f"scripts/{name}"
+        dst = target / rel
+        if dst.parent.is_symlink() or dst.is_symlink() or (dst.exists() and not dst.is_file()):
+            raise ValueError(f"Cannot enable the OMC task goal with an unsafe script path: {rel}")
+        if not dst.exists() or _sha256_file(dst) == _sha256_file(source / rel):
+            continue
+        if not _can_refresh_receipted_file(dst, rel, manifest.get(rel, {}), dst.stat()):
+            raise ValueError(f"Cannot enable the OMC task goal with a project-owned script: {rel}")
+
+
+def _refresh_receipt_verified_file(
+    src: Path, dst: Path, rel: str, entry: dict[str, str]
+) -> None:
+    """Refresh an existing regular file with verified ownership and content."""
     installed_stat = dst.stat()
-    if (
-        not (receipted or entry.get("legacy_refresh"))
-        or not previous_hash
-        or installed_stat.st_nlink != 1
-        or _sha256_file(dst) != previous_hash
-    ):
+    if not _can_refresh_receipted_file(dst, rel, entry, installed_stat):
         _register_preserved_output(dst)
         return
 
     source = src.read_bytes()
     source_hash = hashlib.sha256(source).hexdigest()
-    if source_hash != previous_hash:
+    if source_hash != entry["previous_target_sha256"]:
         with tempfile.TemporaryDirectory(prefix=".omc-refresh-", dir=dst.parent) as scratch:
             replacement = Path(scratch) / dst.name
             replacement.write_bytes(source)
@@ -1102,6 +1118,9 @@ def _main() -> int:
     wip_notice = ap.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
+    task_goal = ap.add_mutually_exclusive_group()
+    task_goal.add_argument("--with-task-goal", dest="task_goal", action="store_true", default=None)
+    task_goal.add_argument("--without-task-goal", dest="task_goal", action="store_false")
     ap.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
     ap.add_argument("--with-omc-autopilot", action="store_true", help="Install the optional omc-autopilot skill.")
     ap.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
@@ -1150,6 +1169,8 @@ def _main() -> int:
     global _INSTALL_POLICY_ROOT, _INSTALL_POLICY_MANIFEST
     manifest_started = time.perf_counter()
     install_manifest = _build_install_manifest(source_kit, tgt)
+    if args.task_goal is True:
+        _check_task_goal_script_conflicts(source_kit, tgt, install_manifest)
     manifest_finished = time.perf_counter()
     _INSTALL_POLICY_ROOT = tgt
     _INSTALL_POLICY_MANIFEST = install_manifest
@@ -1272,8 +1293,8 @@ def _main() -> int:
     codex_hooks_src = templates / ".codex" / "hooks.json"
     if codex_hooks_src.exists():
         _assert_codex_hook_contract(codex_hooks_src)
-        configure_wip_notice_hooks(
-            tgt, enabled=args.wip_notice,
+        configure_managed_codex_hooks(
+            tgt, wip_notice=args.wip_notice, task_goal=args.task_goal,
             default=json.loads(codex_hooks_src.read_text(encoding="utf-8")),
         )
         _register_preserved_output(tgt / ".codex/hooks.json")
