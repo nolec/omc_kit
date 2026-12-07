@@ -76,10 +76,10 @@ OMC는 Codex Agent Skills(`.agents/skills`)와 공통 CLI를 지원합니다. Cl
 
 ## OMC 단독 운영 예시
 
-OMC만으로 작업을 진행할 때는 Codex에서 필요한 스킬을 명시적으로 호출합니다. 요구사항이 모호하면 Superpowers의 브레인스토밍으로 범위를 정리하거나, OMC 단독 운영에서는 `$omc-office-hours`의 질문으로 시작합니다. 아래는 OMC 단독 운영 예시입니다.
+OMC만으로 작업을 진행할 때는 [`--with-omc-workflow`로 스킬 묶음을 설치](next_project_pack.md#선택-설치)하고 Codex에서 필요한 스킬을 명시적으로 호출합니다. 요구사항이 모호하면 Superpowers의 브레인스토밍으로 범위를 정리하거나, OMC 단독 운영에서는 `$omc-office-hours`의 질문으로 시작합니다. 아래는 OMC 단독 운영 예시입니다.
 
 ```text
-$omc-office-hours → $omc-plan → $omc-task → $omc-review → $omc-ship → $omc-retro
+$omc-office-hours → $omc-plan → $omc-task → $omc-review → $omc-retro
 ```
 
 OMC로 배포 후보를 검증하려면 `--with-omc-ship`으로 스킬을 [선택 설치](next_project_pack.md#선택-설치)하세요. 일반 프로젝트 빌드·배포는 해당 프로젝트의 절차를 따릅니다.

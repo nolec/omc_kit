@@ -262,7 +262,7 @@ def test_dashboard_skill_is_installed_on_both_agent_surfaces() -> None:
         target = Path(tmp) / "target"
         target.mkdir()
         result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "install.py"), "--target", str(target)],
+            [sys.executable, str(ROOT / "scripts" / "install.py"), "--target", str(target), "--with-omc-dashboard"],
             cwd=ROOT,
             capture_output=True,
             text=True,

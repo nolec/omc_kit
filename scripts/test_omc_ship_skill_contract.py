@@ -263,7 +263,7 @@ def test_fresh_install_uses_uncommitted_ship_and_skill_templates(tmp_path):
     before_mode = index.stat().st_mode & 0o777
     target = tmp_path / 'installed'
     target.mkdir()
-    result = subprocess.run([sys.executable, str(ROOT / 'scripts/install.py'), '--target', str(target)],
+    result = subprocess.run([sys.executable, str(ROOT / 'scripts/install.py'), '--target', str(target), '--with-omc-ship'],
         cwd=ROOT, env=env,
         capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr

@@ -179,7 +179,7 @@ def test_codex_prompt_routes_before_output_or_state_write(tmp_path):
 @pytest.fixture(scope='module')
 def installed(tmp_path_factory):
     target = tmp_path_factory.mktemp('entry-install')/'project'; target.mkdir()
-    result = subprocess.run([sys.executable, '-B', str(ROOT/'scripts/install.py'), '--target', str(target)],
+    result = subprocess.run([sys.executable, '-B', str(ROOT/'scripts/install.py'), '--target', str(target), '--with-omc-workflow'],
                             capture_output=True, text=True, timeout=90)
     assert result.returncode == 0, result.stdout + result.stderr
     return target

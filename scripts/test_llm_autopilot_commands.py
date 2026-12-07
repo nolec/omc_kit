@@ -26,6 +26,7 @@ def test_deployed_codex_plan_matches_template(installed_omc_target):
     assert (installed_omc_target / relative).read_bytes() == (TEMPLATES / relative).read_bytes(), 'deployed Codex plan differs from template'
 
 
+@pytest.mark.parametrize('installed_omc_target', [('--with-omc-autopilot',)], indirect=True)
 def test_deployed_autopilot_skill_documents_pipeline_commands(installed_omc_target):
     relative = Path('.agents/skills/omc-autopilot/SKILL.md')
     installed = installed_omc_target / relative

@@ -24,6 +24,8 @@ from omc_source_hash import (
     DEPLOYED_DOCUMENTS,
     DEPLOYED_PROMPTS,
     DEPLOYED_SCRIPT_EXTRAS as _SCRIPTS_EXTRA,
+    OMC_WORKFLOW_SKILLS,
+    OPTIONAL_CODEX_SKILLS,
     SOURCE_ONLY_DOCUMENTS,
     is_deployed_script_name,
     source_sha256 as _source_sha256,
@@ -63,16 +65,14 @@ _QUICKSTART = "docs/omc_quickstart.md"
 _LEGACY_SHIP_GUIDE_HASHES = {
     "docs/omc_explicit_workflow.md": "2800eb135ba9d19384c723e4295cb0b4156a876fb5e54631f9cdc5bcc155d8bb",
     ".agents/skills/omc-qa/SKILL.md": "c8edb2e5180aecc054aa16de44e63440931d7ebdd2d2067a82441b568f176737",
-    ".agents/skills/omc-review/SKILL.md": "15ab326935972b5bf308951260e58165000c5535e3eddd36d940b36457028d48",
-    ".agents/skills/omc-status/SKILL.md": "70a4afc2e5d9ba85f9a3387440cfb19547c9ce4de555f034fbdfcc5dd7c6cba2",
 }
 # Some existing installations likewise retained these exact original scripts.
 _LEGACY_SHIP_SCRIPT_HASHES = {
     "scripts/omc_role_suggest.py": "b058b8b5e527844855b977efdcdf606b3d19d96b77c8a00abaf6db4ad4b4b524",
     "scripts/omc_skill_check.py": "57613acfbe7a4c2fd4355ee18527c9fc5573812502569c8259b280f9d1f7e6ed",
 }
-_PR_CREATE_SKILL = Path(".agents/skills/pr-create")
-_OMC_SHIP_SKILL = Path(".agents/skills/omc-ship")
+_CODEX_SKILL_ROOT = Path(".agents/skills")
+_OPTIONAL_CODEX_SKILL_PATHS = {_CODEX_SKILL_ROOT / name for name in OPTIONAL_CODEX_SKILLS}
 _INSTALL_POLICY_ROOT: Path | None = None
 _INSTALL_POLICY_MANIFEST: dict[str, dict[str, str]] = {}
 
@@ -471,7 +471,7 @@ def _retain_previous_optional_outputs(
         relative = Path(rel)
         source_only_doc = relative.parent == Path("docs") and relative.name in SOURCE_ONLY_DOCUMENTS
         optional_skill = any(
-            relative.is_relative_to(skill) for skill in (_PR_CREATE_SKILL, _OMC_SHIP_SKILL)
+            relative.is_relative_to(skill) for skill in _OPTIONAL_CODEX_SKILL_PATHS
         )
         if not source_only_doc and rel not in _SOURCE_ONLY_AGENT_HOOKS and not optional_skill:
             continue
@@ -1099,6 +1099,10 @@ def _main() -> int:
     wip_notice = ap.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
+    ap.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
+    ap.add_argument("--with-omc-autopilot", action="store_true", help="Install the optional omc-autopilot skill.")
+    ap.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
+    ap.add_argument("--with-omc-dashboard", action="store_true", help="Install the optional omc-dashboard skill.")
     ap.add_argument("--with-omc-ship", action="store_true", help="Install the optional omc-ship skill.")
     ap.add_argument("--with-pr-create", action="store_true", help="Install pr-create and its omc-ship prerequisite.")
     ap.add_argument("--with-research-tasks", action="store_true", help="Install bundled research task definitions.")
@@ -1275,24 +1279,24 @@ def _main() -> int:
     # ── Codex skills: templates/.agents/skills is the sole source ──
     # Single source of truth: templates/.agents/skills/
     _retain_previous_optional_outputs(tgt, install_manifest)
-    optional_skills = {
-        _PR_CREATE_SKILL: args.with_pr_create,
-        _OMC_SHIP_SKILL: args.with_omc_ship or args.with_pr_create,
+    selected_skills = {
+        name for name in OPTIONAL_CODEX_SKILLS - OMC_WORKFLOW_SKILLS
+        if getattr(args, f"with_{name.replace('-', '_')}")
     }
-    agent_skills_src = templates / ".agents" / "skills"
+    if args.with_pr_create:
+        selected_skills.add("omc-ship")
+    if args.with_omc_workflow or selected_skills & {"omc-autopilot", "omc-ship"}:
+        selected_skills.update(OMC_WORKFLOW_SKILLS)
+    agent_skills_src = templates / _CODEX_SKILL_ROOT
     if agent_skills_src.exists():
         for src in agent_skills_src.rglob("*"):
             if not src.is_file():
                 continue
             rel = src.relative_to(agent_skills_src)
-            relative = Path(".agents/skills") / rel
+            relative = _CODEX_SKILL_ROOT / rel
             dst = tgt / relative
-            enabled = next(
-                (selected for skill, selected in optional_skills.items() if relative.is_relative_to(skill)),
-                None,
-            )
-            if enabled is not None:
-                if not enabled or dst.exists() or any(
+            if rel.parts[0] in OPTIONAL_CODEX_SKILLS:
+                if rel.parts[0] not in selected_skills or dst.exists() or any(
                     (tgt / parent).is_symlink() for parent in (relative, *relative.parents)
                 ):
                     continue

@@ -101,7 +101,7 @@ class TestSkillTemplateSsot(unittest.TestCase):
             target = Path(tmp) / "target"
             target.mkdir()
             result = subprocess.run(
-                [sys.executable, str(root / "scripts/install.py"), "--target", str(target)],
+                [sys.executable, str(root / "scripts/install.py"), "--target", str(target), "--with-omc-workflow"],
                 cwd=root, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -148,7 +148,7 @@ class TestSkillTemplateSsot(unittest.TestCase):
                     with agents.open("a", encoding="utf-8") as stream:
                         stream.write(suffix)
                 result = subprocess.run(
-                    [sys.executable, str(root / "scripts/install.py"), "--target", str(target)],
+                    [sys.executable, str(root / "scripts/install.py"), "--target", str(target), "--with-omc-workflow"],
                     cwd=root, capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -210,7 +210,7 @@ class TestSkillTemplateSsot(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp)
             result = subprocess.run(
-                [sys.executable, str(root / "scripts/install.py"), "--target", str(target)],
+                [sys.executable, str(root / "scripts/install.py"), "--target", str(target), "--with-omc-workflow"],
                 cwd=root, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -406,8 +406,6 @@ class TestSkillTemplateSsot(unittest.TestCase):
         guides = {
             "docs/omc_explicit_workflow.md": root / "docs/omc_explicit_workflow.md",
             ".agents/skills/omc-qa/SKILL.md": root / "templates/.agents/skills/omc-qa/SKILL.md",
-            ".agents/skills/omc-review/SKILL.md": root / "templates/.agents/skills/omc-review/SKILL.md",
-            ".agents/skills/omc-status/SKILL.md": root / "templates/.agents/skills/omc-status/SKILL.md",
         }
         old = b"# Earlier OMC deployment guide\r\n"
         old_hash = hashlib.sha256(old).hexdigest()

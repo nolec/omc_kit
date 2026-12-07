@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture(scope='module')
 def installed(tmp_path_factory):
     target = tmp_path_factory.mktemp('skill-check-installed')
-    result = subprocess.run([sys.executable, '-B', str(ROOT/'scripts/install.py'), '--target', str(target)], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, '-B', str(ROOT/'scripts/install.py'), '--target', str(target), '--with-omc-workflow'], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     return target
 
@@ -40,9 +40,8 @@ def test_fresh_codex_registration_passes_without_other_ide_files(target):
 def test_all_installed_omc_skills_are_discovered(target):
     result = run(target, '--all')
     assert result.returncode == 0, result.stdout + result.stderr
-    expected = {'autopilot', 'benchmark', 'ceo-review', 'critique',
-                'dashboard', 'investigate', 'lesson', 'office-hours', 'plan', 'qa',
-                'reentry', 'retro', 'review', 'status', 'task', 'wip'}
+    expected = {'ceo-review', 'critique', 'investigate', 'lesson', 'office-hours',
+                'plan', 'qa', 'reentry', 'retro', 'review', 'status', 'task', 'wip'}
     assert {line.removeprefix('SKILL CHECK: omc-') for line in result.stdout.splitlines()
             if line.startswith('SKILL CHECK: ')} == expected
 

@@ -40,13 +40,14 @@ def isolated_result_path(tmp_path: Path, monkeypatch):
 
 
 @pytest.fixture()
-def installed_omc_target(tmp_path: Path):
-    """Install the candidate and the optional ship surface for contract tests."""
+def installed_omc_target(tmp_path: Path, request: pytest.FixtureRequest):
+    """Install the candidate and the optional surfaces required by a contract test."""
     source = Path(__file__).resolve().parent.parent
     target = tmp_path / "installed-omc"
     target.mkdir()
     result = subprocess.run(
-        [sys.executable, str(source / "scripts/install.py"), "--target", str(target), "--with-omc-ship"],
+        [sys.executable, str(source / "scripts/install.py"), "--target", str(target),
+         "--with-omc-ship", *getattr(request, "param", ())],
         cwd=source, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         capture_output=True, text=True, timeout=60,
     )

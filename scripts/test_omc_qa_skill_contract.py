@@ -25,7 +25,7 @@ REQUIRED_CLAUDE_QA_COMMAND_PATHS = [
     ROOT / ".claude" / "commands" / "qa.md",
     ROOT / "templates" / ".claude" / "commands" / "qa.md",
 ]
-STANDARD_CORE_SEQUENCE = "$omc-plan → $omc-task → $omc-review → $omc-ship"
+STANDARD_CORE_SEQUENCE = "$omc-plan → $omc-task → $omc-review → $omc-retro"
 STANDARD_CORE_SEQUENCE_OVERLAY = "/plan` → `/task` → `/review` → `/ship"
 
 REQUIRED_SEQUENCE = [

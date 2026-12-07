@@ -229,9 +229,14 @@ def suggest_orchestration(
     text: str, *, target: Path | None = None, omc_workflow: bool = False
 ) -> dict[str, str]:
     hint = _classify_orchestration(text, target=target, omc_workflow=omc_workflow)
-    if not omc_workflow and hint["recommended_skill"] in {
-        "$omc-office-hours", "$omc-plan", "$omc-task",
-    }:
+    skill = hint["recommended_skill"]
+    root = target or Path.cwd()
+    if (
+        not omc_workflow and skill in {"$omc-office-hours", "$omc-plan", "$omc-task"}
+    ) or (
+        skill and (root / ".omc/install-source.json").is_file()
+        and not (root / ".agents/skills" / skill.removeprefix("$") / "SKILL.md").is_file()
+    ):
         hint["response_mode"] = "answer-first"
         hint["recommended_skill"] = ""
     return hint

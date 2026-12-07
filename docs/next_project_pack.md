@@ -17,10 +17,16 @@ OMC는 Codex 스킬과 공통 CLI를 설치하고, 설치에 사용한 원본 �
 
 ## 선택 설치
 
-- `--with-omc-ship`은 OMC로 배포 후보를 검증할 프로젝트에 `omc-ship` 스킬을 설치합니다.
-- `--with-pr-create`는 OMC 출하 검증을 거쳐 PR을 준비하는 `pr-create`와 선행 스킬인 `omc-ship`을 함께 설치합니다.
+신규 설치의 기본 스킬은 `omc-wip`, `omc-lesson`, `omc-qa` 세 개입니다. 상태 조회와 커밋 범위 확인 등 공통 CLI는 기본 설치에 포함됩니다.
 
-두 옵션은 `install.py`와 `omc.py setup`에서 사용할 수 있습니다. 일반 재설치와 `--force`에서 기존 스킬 파일을 보존합니다. 상세 운영 문서와 리뷰·상태·QA 스킬 안내는 설치 영수증과 배포본이 일치할 때 갱신하며, 프로젝트에서 편집한 사본은 보존합니다.
+- `--with-omc-workflow`는 OMC 단독 작업에 연결된 스킬 10개를 함께 설치합니다. `omc-office-hours`, `omc-ceo-review`, `omc-plan`, `omc-critique`, `omc-task`, `omc-investigate`, `omc-review`, `omc-status`, `omc-reentry`, `omc-retro`가 포함됩니다.
+- `--with-omc-autopilot`은 OMC 단일 작업 파이프라인을 직접 실행하는 스킬과 OMC 단독 작업 스킬 묶음을 설치합니다.
+- `--with-omc-benchmark`는 제품·기능 벤치마크 스킬을 설치합니다.
+- `--with-omc-dashboard`는 JSON·CSV 기반 로컬 대시보드 스킬을 설치합니다.
+- `--with-omc-ship`은 OMC로 배포 후보를 검증하는 스킬과 OMC 단독 작업 스킬 묶음을 설치합니다.
+- `--with-pr-create`는 `pr-create`, 선행 스킬인 `omc-ship`, OMC 단독 작업 스킬 묶음을 함께 설치합니다.
+
+`install.py`와 `omc.py setup`에서 위 옵션을 사용할 수 있습니다. 일반 재설치와 `--force`에서 기존 스킬 파일을 보존합니다. 상세 운영 문서와 QA 스킬 안내는 설치 영수증과 배포본이 일치할 때 갱신하며, 프로젝트에서 편집한 사본은 보존합니다.
 
 - `--with-research-tasks`는 관찰 배치 등 연구용 태스크 정의 8개를 설치합니다. 배치 실행 전에 사용할 프로필의 모든 태스크 파일을 준비합니다. `--dry-run`은 태스크 순서만 출력합니다.
 - `--with-shared-lessons`는 공용 교훈 6개를 설치합니다. 설치된 공용 교훈은 프로젝트 교훈과 함께 검색됩니다.

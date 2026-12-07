@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 from omc_setup_gitignore import git_deleted_host_docs
+from omc_source_hash import OPTIONAL_CODEX_SKILLS
 
 BASE = Path(__file__).resolve().parent.parent
 _TEMPLATES = BASE / 'templates'
@@ -155,7 +156,7 @@ def list_all_skills() -> list[str]:
         if not folder.is_dir():
             raise ValueError('declared source skill inventory is missing')
         # Optional skills are checked when present locally or recorded in the receipt.
-        skills |= names(folder) - {'omc-ship'}
+        skills |= names(folder) - OPTIONAL_CODEX_SKILLS
     receipt = BASE/'.omc/install-receipt.json'
     if ROOT != _TEMPLATES and (receipt.exists() or receipt.is_symlink()):
         data = json.loads(receipt.read_text(encoding='utf-8'))

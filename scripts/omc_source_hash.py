@@ -41,6 +41,25 @@ DEPLOYED_DOCUMENTS = {
     "omc_workflow.md",
     "quickstart_kr.md",
 }
+OMC_WORKFLOW_SKILLS = frozenset({
+    "omc-ceo-review",
+    "omc-critique",
+    "omc-investigate",
+    "omc-office-hours",
+    "omc-plan",
+    "omc-reentry",
+    "omc-retro",
+    "omc-review",
+    "omc-status",
+    "omc-task",
+})
+OPTIONAL_CODEX_SKILLS = OMC_WORKFLOW_SKILLS | frozenset({
+    "omc-autopilot",
+    "omc-benchmark",
+    "omc-dashboard",
+    "omc-ship",
+    "pr-create",
+})
 SOURCE_ONLY_DOCUMENTS = {
     "agent_behavior.md",
     "omc_n_child_acceptance.md",

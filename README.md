@@ -14,7 +14,7 @@ Codex에서 Superpowers로 계획·구현·검증을 진행하고, OMC 명령은
 
 ## 현재 지원 범위
 
-Codex 스킬(`.agents/skills`)과 공통 엔진을 유지합니다. Claude Code·Gemini CLI·Cursor·Antigravity 전용 설치 지원은 제거했습니다.
+기본 설치에는 `omc-wip`, `omc-lesson`, `omc-qa`와 공통 CLI가 포함됩니다. OMC 단독 작업에는 [`--with-omc-workflow`](docs/next_project_pack.md#선택-설치)로 연결된 스킬을 함께 설치합니다. Claude Code·Gemini CLI·Cursor·Antigravity 전용 설치 지원은 제거했습니다.
 자동 세션·도구·Git 훅은 비활성입니다. 설치·재설치는 세션이나 기존 수동 라이프사이클 명령을 실행하지 않습니다.
 원본 저장소를 조회할 때 OMC 초기화 명령을 자동 실행하지 않습니다. 과거 실험·실패 기록은 현재 지원 상태와 구분해 보존합니다.
 
@@ -29,7 +29,7 @@ Codex 스킬(`.agents/skills`)과 공통 엔진을 유지합니다. Claude Code�
 ## 주요 기능
 
 - **공통 작업 흐름**: plan, task, critique, review, ship, status, reentry 등 역할별 스킬 제공
-- **로컬 대시보드 Pilot**: `$omc-dashboard`가 질문별 source field·계산·결측 정책·surface와 data·build·interaction·desktop/mobile render를 독립 검증하도록 안내. 첫 forward case는 `REVISION_REQUIRED`, 스킬은 `SKILL_IMPLEMENTED_NOT_FORWARD_VALIDATED`
+- **로컬 대시보드 Pilot**: `--with-omc-dashboard`로 선택 설치한 `$omc-dashboard`가 질문별 source field·계산·결측 정책·surface와 data·build·interaction·desktop/mobile render를 독립 검증하도록 안내. 첫 forward case는 `REVISION_REQUIRED`, 스킬은 `SKILL_IMPLEMENTED_NOT_FORWARD_VALIDATED`
 - **TDD 게이트**: CONTRACT -> RED -> GREEN -> REFACTOR -> TDD GATE 흐름 관리
 - **멀티 LLM 라우팅**: 요청 난이도·위험도·정책 profile에 따른 모델 강도와 executor 후보 추천
 - **실패 대응**: retry, plan retry, timeout, critique/review 실패, reroute 경로를 decision engine으로 정리

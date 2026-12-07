@@ -31,7 +31,7 @@ def fresh(tmp_path_factory):
 
 
 def test_fresh_install_is_codex_only(fresh):
-    assert (fresh / '.agents/skills/omc-task/SKILL.md').is_file()
+    assert (fresh / '.agents/skills/omc-wip/SKILL.md').is_file()
     assert (fresh / 'scripts/omc.py').is_file()
     for name in ['.claude', '.gemini', '.cursor', '.agent', '.cursorignore', 'CLAUDE.md', 'GEMINI.md']:
         assert not (fresh / name).exists(), name
@@ -152,7 +152,7 @@ def test_reinstall_preserves_agents_and_existing_git_excludes(tmp_path, flags):
     paths = (agents, gitignore, exclude)
     before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in paths]
 
-    _install_seeds(tmp_path, *flags)
+    _install_with_flags(tmp_path, *flags)
 
     assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in paths] == before
     receipt = json.loads((tmp_path / '.omc/install-receipt.json').read_text())
@@ -334,12 +334,148 @@ def _seed_files(option):
             for p in (ROOT / 'templates' / template).glob(pattern)}
 
 
-def _install_seeds(target, *flags, setup=False):
+def _install_with_flags(target, *flags, setup=False):
     command = ['scripts/omc.py', 'setup'] if setup else ['scripts/install.py']
     result = subprocess.run(
         [sys.executable, '-B', *command, '--target', str(target), *flags],
         cwd=ROOT, capture_output=True, text=True,
         env={**os.environ, 'OMC_INSTALLATION_REGISTRY_DIR': str(target.parent / 'registry')},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+COMPANION_SKILLS = {'omc-wip', 'omc-lesson', 'omc-qa'}
+WORKFLOW_SKILLS = {
+    'omc-ceo-review', 'omc-critique', 'omc-investigate', 'omc-office-hours', 'omc-plan',
+    'omc-reentry', 'omc-retro', 'omc-review', 'omc-status', 'omc-task',
+}
+OPTIONAL_WORKFLOW_SKILLS = {
+    'omc-autopilot': '--with-omc-autopilot',
+    'omc-benchmark': '--with-omc-benchmark',
+    'omc-dashboard': '--with-omc-dashboard',
+}
+
+
+def _recommended_skill(target, text):
+    result = subprocess.run(
+        [sys.executable, '-B', 'scripts/omc_role_suggest.py', '--target', str(target),
+         '--omc-workflow', '--text', text, '--format', 'json'],
+        cwd=target, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)['recommended_skill']
+
+
+@pytest.mark.parametrize('setup', [False, True])
+def test_default_install_omits_optional_workflow_skills(tmp_path, setup):
+    target = tmp_path / 'project'
+    subprocess.run(['git', 'init', '-q', str(target)], check=True)
+    _install_with_flags(target, setup=setup)
+    skills = target / '.agents/skills'
+    assert {path.parent.name for path in skills.glob('*/SKILL.md')} == COMPANION_SKILLS
+    receipt = json.loads((target / '.omc/install-receipt.json').read_text())
+    assert not any(path.startswith(f'.agents/skills/{skill}/')
+                   for path in receipt['entries'] for skill in OPTIONAL_WORKFLOW_SKILLS)
+    assert (target / 'scripts/omc_autopilot.py').is_file()
+    result = subprocess.run(
+        [sys.executable, '-B', 'scripts/omc_skill_check.py', '--all'],
+        cwd=target, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count('SKILL CHECK: ') == len(COMPANION_SKILLS)
+    assert _recommended_skill(target, '코드 리뷰해줘') == ''
+    assert _recommended_skill(target, '이 변경의 수동 QA 체크리스트 만들어줘') == '$omc-qa'
+    assert '설치된 OMC 스킬만 다음 단계로 제안합니다' in (target / 'AGENTS.md').read_text()
+
+
+@pytest.mark.parametrize('setup', [False, True])
+@pytest.mark.parametrize('flags, extra', [
+    (('--with-omc-workflow',), set()),
+    (('--with-omc-autopilot',), {'omc-autopilot'}),
+    (('--with-omc-ship',), {'omc-ship'}),
+    (('--with-pr-create',), {'omc-ship', 'pr-create'}),
+])
+def test_linked_workflow_skills_are_selected_together(tmp_path, setup, flags, extra):
+    target = tmp_path / 'project'
+    _install_with_flags(target, *flags, setup=setup)
+    skills = target / '.agents/skills'
+    expected = COMPANION_SKILLS | WORKFLOW_SKILLS | extra
+    assert {path.parent.name for path in skills.glob('*/SKILL.md')} == expected
+    assert _recommended_skill(target, '코드 리뷰해줘') == '$omc-review'
+    result = subprocess.run(
+        [sys.executable, '-B', 'scripts/omc_skill_check.py', '--all'],
+        cwd=target, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count('SKILL CHECK: ') == len(expected - {'pr-create'})
+
+
+@pytest.mark.parametrize('setup', [False, True])
+@pytest.mark.parametrize('skill', OPTIONAL_WORKFLOW_SKILLS)
+def test_optional_workflow_skills_can_be_selected_independently(tmp_path, setup, skill):
+    target = tmp_path / 'project'
+    _install_with_flags(target, OPTIONAL_WORKFLOW_SKILLS[skill], setup=setup)
+    skills = target / '.agents/skills'
+    expected = COMPANION_SKILLS | {skill}
+    if skill == 'omc-autopilot':
+        expected |= WORKFLOW_SKILLS
+    assert {path.parent.name for path in skills.glob('*/SKILL.md')} == expected
+    template = ROOT / 'templates/.agents/skills' / skill
+    for source in template.rglob('*'):
+        if source.is_file():
+            assert (skills / skill / source.relative_to(template)).read_bytes() == source.read_bytes()
+    result = subprocess.run(
+        [sys.executable, '-B', 'scripts/omc_skill_check.py', '--all'],
+        cwd=target, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f'SKILL CHECK: {skill}' in result.stdout
+    (skills / skill / 'SKILL.md').unlink()
+    result = subprocess.run(
+        [sys.executable, '-B', 'scripts/omc_skill_check.py', '--all'],
+        cwd=target, capture_output=True, text=True,
+    )
+    assert result.returncode == 1
+    assert f'SKILL CHECK: {skill}' in result.stdout
+
+
+@pytest.mark.parametrize('flags', [(), ('--force',), ('--force', *OPTIONAL_WORKFLOW_SKILLS.values())])
+def test_reinstall_preserves_optional_workflow_skills(tmp_path, flags):
+    target = tmp_path / 'project'
+    subprocess.run(['git', 'init', '-q', str(target)], check=True)
+    _install_with_flags(target, *OPTIONAL_WORKFLOW_SKILLS.values())
+    expected = {}
+    for skill in WORKFLOW_SKILLS | OPTIONAL_WORKFLOW_SKILLS.keys():
+        folder = target / '.agents/skills' / skill
+        original = folder / 'SKILL.md'
+        original.write_bytes(original.read_bytes() + b'\n# Project instructions\n')
+        expected.update({path: path.read_bytes() for path in folder.rglob('*') if path.is_file()})
+    records = {
+        '.omc/skill-copy.backup': b'project backup',
+        '.omc/notepad.md': b'project notes',
+        '.omc/wip/latest.json': b'{"saved_at": "2026-12-07T01:00:00Z"}',
+        '.superpowers/sdd/project/progress.md': b'project ledger',
+    }
+    for rel, data in records.items():
+        path = target / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    exclude = target / '.git/info/exclude'
+    exclude_before = exclude.read_bytes()
+
+    _install_with_flags(target, *flags)
+
+    assert all(path.read_bytes() == data for path, data in expected.items())
+    assert all((target / rel).read_bytes() == data for rel, data in records.items())
+    assert exclude.read_bytes() == exclude_before
+    receipt = json.loads((target / '.omc/install-receipt.json').read_text())
+    for skill in WORKFLOW_SKILLS | OPTIONAL_WORKFLOW_SKILLS.keys():
+        stem = f'.agents/skills/{skill}/'
+        assert receipt['entries'][stem + 'SKILL.md']['policy'] == 'preserve'
+        assert receipt['entries'][stem + 'agents/openai.yaml']['policy'] == 'managed_exact'
+    result = subprocess.run(
+        [sys.executable, '-B', 'scripts/omc_install_audit.py', '--strict', str(target)],
+        cwd=ROOT, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -355,7 +491,7 @@ def test_default_install_excludes_bundled_tasks_and_lessons(fresh):
 @pytest.mark.parametrize('option', SEED_OPTIONS)
 def test_seed_options_are_independent(tmp_path, setup, option):
     target = tmp_path / 'project'
-    _install_seeds(target, option, setup=setup)
+    _install_with_flags(target, option, setup=setup)
     expected = _seed_files(option)
     deployed = {p.relative_to(target): p.read_bytes()
                 for _, destination, pattern in SEED_OPTIONS.values()
@@ -367,14 +503,14 @@ def test_seed_options_are_independent(tmp_path, setup, option):
 
 @pytest.mark.parametrize('flags', [(), ('--force',), ('--force', *SEED_OPTIONS)])
 def test_reinstall_preserves_seed_files_and_receipt_entries(tmp_path, flags):
-    _install_seeds(tmp_path, *SEED_OPTIONS)
+    _install_with_flags(tmp_path, *SEED_OPTIONS)
     paths = [path for option in SEED_OPTIONS for path in _seed_files(option)]
     task = tmp_path / '.omc/tasks/observed-collect.json'
     task.write_bytes(task.read_bytes() + b'\n')
     before = {path: (tmp_path / path).read_bytes() for path in paths}
 
     for _ in range(2):
-        _install_seeds(tmp_path, *flags)
+        _install_with_flags(tmp_path, *flags)
         receipt = json.loads((tmp_path / '.omc/install-receipt.json').read_text())
         assert all((tmp_path / path).read_bytes() == content for path, content in before.items())
         assert all(receipt['entries'][str(path)]['status'] == 'preserved' for path in paths)

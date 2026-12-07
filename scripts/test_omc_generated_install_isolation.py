@@ -180,7 +180,7 @@ def test_generated_checks_reject_missing_or_changed_install_output(tmp_path, def
             or 'deployed Codex plan differs from template' in result.stdout)
 
 
-def test_install_fixture_surfaces_installer_failure(tmp_path, monkeypatch):
+def test_install_fixture_surfaces_installer_failure(tmp_path, monkeypatch, request):
     spec = importlib.util.spec_from_file_location('install_fixture_subject', ROOT / 'scripts/conftest.py')
     subject = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(subject)
@@ -188,7 +188,7 @@ def test_install_fixture_surfaces_installer_failure(tmp_path, monkeypatch):
                         subprocess.CompletedProcess(argv, 1, 'installer refused', 'failure details')),
                         raising=False)
     with pytest.raises(AssertionError, match='installer refused.*failure details'):
-        subject.installed_omc_target.__wrapped__(tmp_path)
+        subject.installed_omc_target.__wrapped__(tmp_path, request)
 
 
 def test_install_fixture_does_not_run_for_unrelated_tests(tmp_path):
@@ -386,6 +386,7 @@ def test_reinstall_preserves_committed_retirement_archive(tmp_path, monkeypatch,
     assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=target) == head
 
 
+@pytest.mark.parametrize('installed_omc_target', [('--with-omc-autopilot',)], indirect=True)
 def test_installed_conditional_skill_references_match_ssot(installed_omc_target):
     for skill, reference in [('omc-autopilot', 'single-approval-v0.md'),
                              ('omc-task', 'verification.md'),
