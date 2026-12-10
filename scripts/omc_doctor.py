@@ -21,6 +21,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import omc_install_audit
+from omc_codex_hook_status import codex_hook_status
 from omc_hook_contract import inspect_task_goal_hooks, inspect_wip_notice_hooks, task_goal_scripts_are_local
 from omc_setup_gitignore import git_deleted_host_docs
 
@@ -96,10 +97,10 @@ def _run_status(project_root: Path) -> tuple[bool, str]:
         "latest_confirmed_session_id", "latest_pending_session_id"))
 
 
-def _wip_notice_diagnosis(root: Path, registration: str) -> str:
+def _wip_notice_diagnosis(root: Path, registration: str, hook_status: str) -> str:
     delivery = "Codex App 전달 미확인"
     if registration == "disabled":
-        return f"프로젝트 훅 미등록 · {delivery}"
+        return f"{hook_status} (프로젝트 훅 미등록) · {delivery}"
 
     try:
         scripts = root.resolve() / "scripts"
@@ -117,7 +118,7 @@ def _wip_notice_diagnosis(root: Path, registration: str) -> str:
             }[inspect_notice_readiness(root)]
     except (ImportError, OSError, RuntimeError):
         local = "알림 생성 조건 확인 불가"
-    return f"프로젝트 훅 등록됨 · {local} · {delivery}"
+    return f"프로젝트 훅 {hook_status} · {local} · {delivery}"
 
 
 def _installation_readiness(project_root: Path) -> dict[str, object]:
@@ -273,25 +274,30 @@ def _build_checks(root: Path) -> list[Check]:
         fix_cmd="chmod u+x " + " ".join(str(p.relative_to(root)) for p in non_exec) if non_exec else "",
     ))
 
+    wip_notice = task_goal = None
     try:
         wip_notice = inspect_wip_notice_hooks(root)
     except (OSError, ValueError) as exc:
         checks.append(Check("Codex OMC WIP notice", False, detail=str(exc)))
-    else:
-        checks.append(Check("Codex OMC WIP notice", True, detail=wip_notice))
-        checks.append(Check(
-            "Codex WIP 알림 진단", False, detail=_wip_notice_diagnosis(root, wip_notice), optional=True,
-        ))
 
     try:
         task_goal = inspect_task_goal_hooks(root)
     except (OSError, ValueError) as exc:
         checks.append(Check("Codex OMC task goal", False, detail=str(exc)))
-    else:
-        detail = "enabled · Codex 전달 미확인" if task_goal == "enabled" else "disabled"
+
+    hook_status = codex_hook_status(root, wip_notice=wip_notice == "enabled", task_goal=task_goal == "enabled")
+    if wip_notice is not None:
+        checks.append(Check("Codex OMC WIP notice", True, detail=wip_notice))
+        checks.append(Check(
+            "Codex WIP 알림 진단", False,
+            detail=_wip_notice_diagnosis(root, wip_notice, hook_status["wip"]), optional=True,
+        ))
+    if task_goal is not None:
         available = task_goal == "disabled" or task_goal_scripts_are_local(root)
+        detail = "enabled · Codex 전달 미확인" if task_goal == "enabled" else "disabled"
         checks.append(Check("Codex OMC task goal", available,
                             detail=detail if available else "목표 훅 실행 스크립트 누락 또는 잘못된 경로"))
+        checks.append(Check("Codex 작업 목표 진단", False, detail=hook_status["task_goal"], optional=True))
 
     # ── Agent Skills (.agents/skills/ — Codex) ──────────────────────────────
     codex_skills_dir = root / ".agents" / "skills"

@@ -12,6 +12,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from omc_codex_hook_status import codex_hook_status
 from omc_git_hooks import CompletionHookResolution, resolve_completion_hook
 from omc_hook_contract import (
     HOOK_CONTRACT_MARKERS,
@@ -19,6 +20,7 @@ from omc_hook_contract import (
     TASK_GOAL_SCRIPTS,
     codex_hooks_disabled,
     configure_managed_codex_hooks,
+    inspect_task_goal_hooks,
     inspect_wip_notice_hooks,
 )
 from omc_source_hash import (
@@ -1415,6 +1417,16 @@ def _main() -> int:
         },
         removed_by_setup=removed_by_setup,
     )
+    try:
+        hook_status = codex_hook_status(
+            tgt, wip_notice=inspect_wip_notice_hooks(tgt) == "enabled",
+            task_goal=inspect_task_goal_hooks(tgt) == "enabled",
+        )
+    except (OSError, ValueError):
+        print("[install] Codex 훅 설정 확인 불가 (Codex 설정 → Hooks에서 확인)")
+    else:
+        print(f"[install] Codex WIP 알림: {hook_status['wip']}")
+        print(f"[install] Codex 작업 목표: {hook_status['task_goal']}")
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
     _reset_install_policy_context()
 

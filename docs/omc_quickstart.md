@@ -72,7 +72,9 @@ python3 scripts/omc.py setup --target . --without-wip-notice
 
 현재 worktree에 유효한 작업 메모가 있으면 Codex에 저장 커밋과 현재 HEAD의 관계를 한 줄로 전달합니다. 메모 복원과 Superpowers 원장 대조는 위 순서를 따릅니다.
 
-알림이 안 보이면 `python3 scripts/omc_doctor.py --target .`의 **Codex WIP 알림 진단**을 확인하세요. 프로젝트 훅 등록 여부와 현재 작업 트리에서 새 세션 알림을 생성할 조건을 표시합니다. `Codex App 전달 미확인` 상태에서 조건이 충족됐다면, 앱 설정의 훅 검토 화면에서 OMC 훅을 확인한 뒤 같은 작업 트리에서 새 세션을 여세요.
+설치 출력과 `python3 scripts/omc_doctor.py --target .`에서 WIP 알림과 작업 목표의 훅 상태를 확인하세요. `신뢰 필요`는 설정 → Hooks에서 검토할 항목이 있다는 뜻입니다. `신뢰 확인 불가`가 표시되면 설정 → Hooks에서 직접 확인하세요. 작업 목표는 메시지 제출과 압축 후 복원에 쓰이는 두 훅을 모두 확인합니다.
+
+Doctor의 **Codex WIP 알림 진단**은 최신 메모가 있는지도 표시합니다. 훅이 `신뢰됨`이고 알림 생성 조건이 충족되면 같은 작업 트리에서 새 채팅을 열어 실제 전달을 확인하세요.
 
 ### 새 Codex 세션에서 알림 수신 확인하기
 
