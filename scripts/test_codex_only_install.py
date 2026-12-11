@@ -1,4 +1,5 @@
 """Codex-only installation: no other IDE output or implicit execution."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -352,6 +353,7 @@ WORKFLOW_SKILLS = {
 OPTIONAL_WORKFLOW_SKILLS = {
     'omc-autopilot': '--with-omc-autopilot',
     'omc-benchmark': '--with-omc-benchmark',
+    'omc-cleanup': '--with-omc-cleanup',
     'omc-dashboard': '--with-omc-dashboard',
 }
 
@@ -478,6 +480,43 @@ def test_reinstall_preserves_optional_workflow_skills(tmp_path, flags):
         cwd=ROOT, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize('setup, flags', [
+    (False, ()),
+    (True, ('--with-omc-cleanup',)),
+    (False, ('--force', '--with-omc-cleanup')),
+])
+@pytest.mark.parametrize('case', ['verified', 'local-edit', 'unowned', 'foreign-receipt'])
+def test_cleanup_reinstall_refreshes_only_verified_files(tmp_path, setup, flags, case):
+    target = tmp_path / 'project'
+    subprocess.run(['git', 'init', '-q', str(target)], check=True)
+    _install_with_flags(target, '--with-omc-cleanup')
+
+    relative = '.agents/skills/omc-cleanup/SKILL.md'
+    skill = target / relative
+    current = (ROOT / 'templates' / relative).read_bytes()
+    old = current + b'\n# Earlier OMC version\n'
+    digest = hashlib.sha256(old).hexdigest()
+    receipt_path = target / '.omc/install-receipt.json'
+    receipt = json.loads(receipt_path.read_text())
+    entry = receipt['entries'][relative]
+    assert entry['ownership'] == 'exclusive_managed'
+    entry.update(source_sha256=digest, target_sha256=digest)
+    if case == 'unowned':
+        entry['ownership'] = 'merged_host'
+    if case == 'foreign-receipt':
+        receipt['target'] = str(tmp_path / 'another-project')
+    receipt_path.write_text(json.dumps(receipt))
+    original = old + b'\nProject instructions.\n' if case == 'local-edit' else old
+    skill.write_bytes(original)
+
+    _install_with_flags(target, *flags, setup=setup)
+
+    assert skill.read_bytes() == (current if case == 'verified' else original)
+    installed = json.loads(receipt_path.read_text())['entries'][relative]
+    assert installed['policy'] == ('managed_exact' if case == 'verified' else 'preserve')
+    assert installed['target_sha256'] == hashlib.sha256(skill.read_bytes()).hexdigest()
 
 
 def test_default_install_excludes_bundled_tasks_and_lessons(fresh):

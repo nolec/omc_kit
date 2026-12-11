@@ -56,6 +56,7 @@ OMC_WORKFLOW_SKILLS = frozenset({
 OPTIONAL_CODEX_SKILLS = OMC_WORKFLOW_SKILLS | frozenset({
     "omc-autopilot",
     "omc-benchmark",
+    "omc-cleanup",
     "omc-dashboard",
     "omc-ship",
     "pr-create",

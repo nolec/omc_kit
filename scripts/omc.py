@@ -250,6 +250,7 @@ def main() -> int:
     setup.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
     setup.add_argument("--with-omc-autopilot", action="store_true", help="Install the optional omc-autopilot skill.")
     setup.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
+    setup.add_argument("--with-omc-cleanup", action="store_true", help="Install the optional read-only omc-cleanup skill.")
     setup.add_argument("--with-omc-dashboard", action="store_true", help="Install the optional omc-dashboard skill.")
     setup.add_argument("--with-omc-ship", action="store_true", help="Install the optional omc-ship skill.")
     setup.add_argument("--with-pr-create", action="store_true", help="Install pr-create and its omc-ship prerequisite.")
@@ -779,6 +780,8 @@ def main() -> int:
             install_args.append("--with-omc-autopilot")
         if args.with_omc_benchmark:
             install_args.append("--with-omc-benchmark")
+        if args.with_omc_cleanup:
+            install_args.append("--with-omc-cleanup")
         if args.with_omc_dashboard:
             install_args.append("--with-omc-dashboard")
         if args.with_omc_ship:
