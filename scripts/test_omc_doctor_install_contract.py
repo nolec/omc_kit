@@ -102,3 +102,4 @@ def test_doctor_falls_back_to_default_script_contract_when_install_loader_fails(
 
     assert "scripts/omc.py" in labels
     assert labels["scripts/omc.py"].ok is True
+    assert "scripts/omc_autopilot.py" not in labels

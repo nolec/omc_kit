@@ -31,7 +31,16 @@ RESEARCH_TASK_SCRIPTS = frozenset({
     "omc_observed_collect_batch.py",
     "omc_skill_benchmark.py",
 })
-NON_DEFAULT_SCRIPTS = RESEARCH_TASK_SCRIPTS | frozenset({
+AUTOMATION_SCRIPTS = frozenset({
+    "omc_autopilot.py",
+    "omc_autopilot_safe.py",
+    "omc_autopilot_workflow.py",
+    "omc_autopilot_workspace.py",
+    "omc_codex_output_readability.py",
+    "omc_mission.py",
+    "omc_orchestrator.py",
+})
+NON_DEFAULT_SCRIPTS = RESEARCH_TASK_SCRIPTS | AUTOMATION_SCRIPTS | frozenset({
     "omc_absolute_acceptability_pilot.py",
     "omc_ad_integration_runner.py",
     "omc_ad_native_supervisor.py",
@@ -148,7 +157,11 @@ def _is_candidate_file(source_kit: Path, path: Path) -> bool:
     )
 
 
-def is_deployed_script_name(name: str, *, research_tasks: bool = False) -> bool:
+def is_deployed_script_name(
+    name: str, *, research_tasks: bool = False, autopilot: bool = False
+) -> bool:
+    if name in AUTOMATION_SCRIPTS:
+        return autopilot or research_tasks
     if name in NON_DEFAULT_SCRIPTS:
         return research_tasks and name in RESEARCH_TASK_SCRIPTS
     return name.startswith("omc_") or name in DEPLOYED_SCRIPT_EXTRAS

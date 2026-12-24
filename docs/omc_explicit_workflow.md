@@ -282,7 +282,7 @@ python3 scripts/omc_lesson.py search "키워드" --top 3
 
 ### Autopilot — 멀티 LLM 자율 루프 (옵트인)
 
-구조화된 태스크 파일로 여러 스텝을 자동 실행합니다. 각 스텝에 `expect` 검증을 설정하면 실패 시 컨텍스트를 다음 프롬프트에 자동 주입합니다.
+자동 실행과 작업 조율은 `--with-omc-autopilot` 또는 `--with-research-tasks`로 설치합니다. 구조화된 태스크 파일로 여러 스텝을 자동 실행합니다. 각 스텝에 `expect` 검증을 설정하면 실패 시 컨텍스트를 다음 프롬프트에 자동 주입합니다.
 
 ```bash
 # 태스크 파일 생성 (예시 포함)

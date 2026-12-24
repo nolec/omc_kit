@@ -37,7 +37,7 @@ python scripts/compose_prompt.py --roles search,analysis,senior_coding
 python scripts/omc.py "로그인 기능 구현하고 싶어"
 python scripts/omc.py team "프론트엔드/백엔드/테스트를 같이 나눠서 해줘"
 
-# Autopilot: 태스크 파일 기반 멀티 LLM 자율 루프
+# Autopilot 선택 설치 후 실행 (--with-omc-autopilot 또는 --with-research-tasks)
 python scripts/omc_autopilot.py new --id feat-x --title "기능 X 구현"
 python scripts/omc.py autopilot --task-file .omc/tasks/feat-x.json
 python scripts/omc.py autopilot --task-file .omc/tasks/feat-x.json --dry-run

@@ -378,7 +378,7 @@ def test_default_install_omits_optional_workflow_skills(tmp_path, setup):
     receipt = json.loads((target / '.omc/install-receipt.json').read_text())
     assert not any(path.startswith(f'.agents/skills/{skill}/')
                    for path in receipt['entries'] for skill in OPTIONAL_WORKFLOW_SKILLS)
-    assert (target / 'scripts/omc_autopilot.py').is_file()
+    assert not (target / 'scripts/omc_autopilot.py').exists()
     result = subprocess.run(
         [sys.executable, '-B', 'scripts/omc_skill_check.py', '--all'],
         cwd=target, capture_output=True, text=True,
@@ -406,6 +406,7 @@ def test_linked_workflow_skills_are_selected_together(tmp_path, setup, flags, ex
     target = tmp_path / 'project'
     _install_with_flags(target, *flags, setup=setup)
     skills = target / '.agents/skills'
+    assert (target / 'scripts/omc_autopilot.py').exists() == ('omc-autopilot' in extra)
     expected = COMPANION_SKILLS | WORKFLOW_SKILLS | extra
     assert {path.parent.name for path in skills.glob('*/SKILL.md')} == expected
     assert _recommended_skill(target, '코드 리뷰해줘') == '$omc-review'

@@ -47,7 +47,7 @@ OMC 원본 체크아웃/
 | `omc_context.py` | 세션 컨텍스트 수집 (git + BM25 교훈) |
 | `omc_lesson.py` | 교훈 CRUD + BM25 검색 |
 | `omc_cost.py` | LLM 비용 추적 (토큰 파서) |
-| `omc_autopilot.py` | 멀티 LLM 자율 루프 (태스크 파일 기반) |
+| `omc_autopilot.py` | 태스크 파일 기반 자율 루프 (`--with-omc-autopilot` 또는 `--with-research-tasks`) |
 | `omc_role_suggest.py` | 역할 자동 추천 |
 | `omc_pipeline_guard.py` | TDD 파이프라인 게이트 |
 | `omc_tdd_check.py` | staged 파일 TDD 체크 |

@@ -69,7 +69,7 @@ python3 scripts/omc.py "로그인 기능 구현해줘"
 
 ### 단독 운영에서 자율 루프 (Autopilot)
 
-여러 스텝을 자동 실행하고 `expect` 검증으로 품질을 확인합니다.
+자동 실행과 작업 조율은 `--with-omc-autopilot` 또는 `--with-research-tasks`로 설치합니다. 여러 스텝을 자동 실행하고 `expect` 검증으로 품질을 확인합니다.
 
 ```bash
 # 태스크 파일 생성

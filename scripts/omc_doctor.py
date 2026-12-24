@@ -167,7 +167,6 @@ _FALLBACK_DEPLOYED_SCRIPTS = {
     "omc_domain.py",
     "omc_utils.py",
     "omc_peer_review.py",
-    "omc_autopilot.py",
 }
 
 

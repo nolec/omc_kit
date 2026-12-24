@@ -20,7 +20,7 @@ OMC는 Codex 스킬과 공통 CLI를 설치하고, 설치에 사용한 원본 �
 신규 설치의 기본 스킬은 `omc-wip`, `omc-lesson`, `omc-qa` 세 개입니다. 상태 조회와 커밋 범위 확인 등 공통 CLI는 기본 설치에 포함됩니다.
 
 - `--with-omc-workflow`는 OMC 단독 작업에 연결된 스킬 8개를 함께 설치합니다. `omc-office-hours`, `omc-ceo-review`, `omc-plan`, `omc-critique`, `omc-task`, `omc-investigate`, `omc-review`, `omc-retro`가 포함됩니다.
-- `--with-omc-autopilot`은 OMC 단일 작업 파이프라인을 직접 실행하는 스킬과 OMC 단독 작업 스킬 묶음을 설치합니다.
+- `--with-omc-autopilot`은 자동 실행·작업 조율 모듈 7개와 `omc-autopilot` 스킬, OMC 단독 작업 스킬 묶음을 설치합니다.
 - `--with-omc-benchmark`는 제품·기능 벤치마크 스킬을 설치합니다.
 - `--with-omc-dashboard`는 JSON·CSV 기반 로컬 대시보드 스킬을 설치합니다.
 - `--with-omc-ship`은 OMC로 배포 후보를 검증하는 스킬과 OMC 단독 작업 스킬 묶음을 설치합니다.
@@ -30,7 +30,7 @@ OMC는 Codex 스킬과 공통 CLI를 설치하고, 설치에 사용한 원본 �
 
 일반 재설치는 이 설치 안내와 Quickstart의 현재 해시가 설치 영수증에 기록된 OMC 전용 관리 사본의 해시와 일치할 때 문서를 갱신합니다. 소유권이 확인되지 않거나 프로젝트에서 편집한 사본은 보존합니다. 상세 운영 문서와 QA 스킬 안내도 설치 영수증에 따라 갱신합니다.
 
-- `--with-research-tasks`는 관찰 배치 등 연구용 태스크 정의 8개를 설치합니다. 배치 실행 전에 사용할 프로필의 모든 태스크 파일을 준비합니다. `--dry-run`은 태스크 순서만 출력합니다.
+- `--with-research-tasks`는 관찰 배치 등 연구용 태스크 정의 8개와 연구 도구, 동일한 자동 실행·작업 조율 모듈 7개를 설치합니다. 이 옵션만으로는 단독 작업 스킬이 추가되지 않습니다. 배치 실행 전에 사용할 프로필의 모든 태스크 파일을 준비합니다. `--dry-run`은 태스크 순서만 출력합니다.
 - `--with-shared-lessons`는 공용 교훈 6개를 설치합니다. 설치된 공용 교훈은 프로젝트 교훈과 함께 검색됩니다.
 
 두 옵션은 설치 명령과 `omc.py setup`에서 독립적으로 지정할 수 있습니다. 일반 설치와 `--force`는 기존 태스크·교훈을 보존합니다. 기존 연구 태스크를 명시적으로 마이그레이션할 때는 설치기의 `--force --migrate-shared-tasks`를 사용합니다.

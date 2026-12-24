@@ -22,7 +22,6 @@ _EXPECTED_SCRIPTS = {
     "install.py",
     "omc.py",
     "compose_prompt.py",
-    "omc_autopilot.py",
     "omc_chat.py",
     "omc_context.py",
     "omc_context_save.py",
@@ -46,6 +45,12 @@ _EXPECTED_SCRIPTS = {
     "omc_tdd_check.py",
     "omc_utils.py",
     "omc_version.py",
+}
+
+_AUTOMATION = {
+    "omc_autopilot.py", "omc_autopilot_safe.py", "omc_autopilot_workspace.py",
+    "omc_autopilot_workflow.py", "omc_mission.py", "omc_codex_output_readability.py",
+    "omc_orchestrator.py",
 }
 
 _KIT_ONLY_SCRIPTS = {
@@ -112,7 +117,8 @@ def test_install_copies_version_contract_without_project_version_file(
 def test_default_omits_research_scripts_and_receipt_entries(installed_target: Path) -> None:
     from omc_source_hash import NON_DEFAULT_SCRIPTS
 
-    assert len(NON_DEFAULT_SCRIPTS) == 44
+    assert len(NON_DEFAULT_SCRIPTS) == 51
+    assert _AUTOMATION <= NON_DEFAULT_SCRIPTS
     assert {
         "omc_product_value_acceptance.py",
         "omc_product_value_evidence_bundle.py",
@@ -145,7 +151,7 @@ def test_default_reinstall_preserves_prior_tools(installed_target: Path, options
         original = (_SCRIPTS_DIR / name).read_bytes()
         digest = hashlib.sha256(original).hexdigest()
         path = installed_target / "scripts" / name
-        edited = name in {"omc_health.py", "omc_product_value_acceptance.py"}
+        edited = name in {"omc_health.py", "omc_product_value_acceptance.py", "omc_mission.py"}
         expected[path] = b"# local version\n" if edited else original
         path.write_bytes(expected[path])
         data["entries"][f"scripts/{name}"] = dict(
@@ -172,3 +178,21 @@ def test_missing_product_value_commands_direct_users_to_kit(installed_target: Pa
         )
         assert result.returncode == 2, result.stderr
         assert "omc_kit" in result.stderr and "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("setup", [False, True])
+@pytest.mark.parametrize("flags", [
+    ["--with-omc-autopilot"], ["--with-research-tasks"],
+    ["--with-omc-autopilot", "--with-research-tasks"],
+])
+def test_automation_options_share_scripts_only(tmp_path, setup, flags):
+    command = [str(_SCRIPTS_DIR / "omc.py"), "setup"] if setup else [str(_INSTALL_PY)]
+    subprocess.run([sys.executable, *command, "--target", str(tmp_path), *flags], check=True)
+    entries = json.loads((tmp_path / ".omc/install-receipt.json").read_text())["entries"]
+    for name in _AUTOMATION:
+        assert (tmp_path / "scripts" / name).read_bytes() == (_SCRIPTS_DIR / name).read_bytes()
+        assert entries[f"scripts/{name}"]["policy"] == "managed_exact"
+    research = "--with-research-tasks" in flags
+    assert (tmp_path / "scripts/omc_observed_collect_batch.py").exists() == research
+    assert bool(list((tmp_path / ".omc/tasks").glob("*.json"))) == research
+    assert (tmp_path / ".agents/skills/omc-autopilot/SKILL.md").exists() == ("--with-omc-autopilot" in flags)

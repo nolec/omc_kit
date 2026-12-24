@@ -245,7 +245,9 @@ def _is_bounded_previous_managed_path(relative_path: str) -> bool:
     }
 
 
-def _build_install_manifest(source_kit: Path, target: Path, *, research_tasks: bool = False) -> dict[str, dict[str, str]]:
+def _build_install_manifest(
+    source_kit: Path, target: Path, *, research_tasks: bool = False, autopilot: bool = False
+) -> dict[str, dict[str, str]]:
     """Return managed install paths without scanning unrelated project files."""
     manifest: dict[str, dict[str, str]] = {}
     receipt_path = target / INSTALL_RECEIPT
@@ -316,7 +318,7 @@ def _build_install_manifest(source_kit: Path, target: Path, *, research_tasks: b
                 "registered_current_install": False,
             }
     for source in sorted((source_kit / "scripts").glob("*.py")):
-        if not is_deployed_script_name(source.name, research_tasks=research_tasks):
+        if not is_deployed_script_name(source.name, research_tasks=research_tasks, autopilot=autopilot):
             continue
         rel = f"scripts/{source.name}"
         if rel in manifest:
@@ -524,7 +526,7 @@ def _prune_stale_managed_outputs(
             manifest.pop(rel)
             continue
         if Path(rel).parent == Path("scripts") and path.name in NON_DEFAULT_SCRIPTS and path.is_file():
-            # Existing research tools may still be used locally, even on a force reinstall.
+            # Existing optional tools may still be used locally, even on a force reinstall.
             entry["policy"] = "preserve"
             continue
         if rel == _RETIRED_GOAL_SCRIPT and path.is_file():
@@ -868,12 +870,12 @@ def _merge_agents_template(dst: Path, omc_block: str) -> None:
     _write_generated_file(dst, merged, force=True)
 
 
-def _deployed_script_names(kit_root: Path, *, research_tasks: bool = False) -> set[str]:
+def _deployed_script_names(kit_root: Path, *, research_tasks: bool = False, autopilot: bool = False) -> set[str]:
     scripts_src = kit_root / "scripts"
     names: set[str] = set()
     if scripts_src.exists():
         for src in sorted(scripts_src.glob("*.py")):
-            if is_deployed_script_name(src.name, research_tasks=research_tasks):
+            if is_deployed_script_name(src.name, research_tasks=research_tasks, autopilot=autopilot):
                 names.add(src.name)
     return names
 
@@ -1122,13 +1124,13 @@ def _main() -> int:
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
     ap.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
-    ap.add_argument("--with-omc-autopilot", action="store_true", help="Install the optional omc-autopilot skill.")
+    ap.add_argument("--with-omc-autopilot", action="store_true", help="Install the autopilot skill, workflow and automation scripts.")
     ap.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
     ap.add_argument("--with-omc-cleanup", action="store_true", help="Install the optional read-only omc-cleanup skill.")
     ap.add_argument("--with-omc-dashboard", action="store_true", help="Install the optional omc-dashboard skill.")
     ap.add_argument("--with-omc-ship", action="store_true", help="Install the optional omc-ship skill.")
     ap.add_argument("--with-pr-create", action="store_true", help="Install pr-create and its omc-ship prerequisite.")
-    ap.add_argument("--with-research-tasks", action="store_true", help="Install bundled research task definitions.")
+    ap.add_argument("--with-research-tasks", action="store_true", help="Install research tasks and their automation scripts.")
     ap.add_argument("--with-shared-lessons", action="store_true", help="Install bundled shared lessons.")
     ap.add_argument(
         "--auto-update",
@@ -1171,7 +1173,8 @@ def _main() -> int:
     manifest_started = time.perf_counter()
     migrate_tasks = force and migrate_shared_tasks
     research_tasks = args.with_research_tasks or migrate_tasks
-    install_manifest = _build_install_manifest(source_kit, tgt, research_tasks=research_tasks)
+    autopilot = args.with_omc_autopilot
+    install_manifest = _build_install_manifest(source_kit, tgt, research_tasks=research_tasks, autopilot=autopilot)
     manifest_finished = time.perf_counter()
     _INSTALL_POLICY_ROOT = tgt
     _INSTALL_POLICY_MANIFEST = install_manifest
@@ -1183,8 +1186,8 @@ def _main() -> int:
     for name in sorted(DEPLOYED_PROMPTS):
         _copy(source_kit / "prompts" / name, tgt / "prompts" / name, force=force)
 
-    # Use the same research-task selection for copying and receipt generation.
-    for name in sorted(_deployed_script_names(source_kit, research_tasks=research_tasks)):
+    # Use the same optional script selection for copying and receipt generation.
+    for name in sorted(_deployed_script_names(source_kit, research_tasks=research_tasks, autopilot=autopilot)):
         _copy_deployed_script(
             source_kit / "scripts" / name, tgt / "scripts" / name, install_manifest, force=force
         )

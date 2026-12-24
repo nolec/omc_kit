@@ -118,6 +118,8 @@ $omc-review 변경사항 리뷰
 
 ### 상태와 오케스트레이션 미리보기
 
+상태 조회는 기본 설치에서 사용할 수 있습니다. 자동 실행과 작업 조율은 `--with-omc-autopilot` 또는 `--with-research-tasks`로 설치합니다.
+
 ```bash
 # 현재 세션 상태
 python3 scripts/omc.py state status --target .

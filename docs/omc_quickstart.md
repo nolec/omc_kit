@@ -88,7 +88,7 @@ $omc-office-hours → $omc-plan → $omc-task → $omc-review → $omc-retro
 
 OMC로 배포 후보를 검증하려면 `--with-omc-ship`으로 스킬을 [선택 설치](next_project_pack.md#선택-설치)하세요. 일반 프로젝트 빌드·배포는 해당 프로젝트의 절차를 따릅니다.
 
-설치 상태와 자동화 기능의 운영 요약이 필요할 때 각각 다음 명령을 실행합니다.
+Doctor는 기본 설치에서 사용할 수 있습니다. 자동 실행과 작업 조율은 `--with-omc-autopilot` 또는 `--with-research-tasks`로 설치합니다. 아래 `overview`와 태스크 파일 예시는 선택 설치 후 실행하세요.
 
 ```bash
 python3 scripts/omc_doctor.py --target .

@@ -248,13 +248,13 @@ def main() -> int:
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
     setup.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
-    setup.add_argument("--with-omc-autopilot", action="store_true", help="Install the optional omc-autopilot skill.")
+    setup.add_argument("--with-omc-autopilot", action="store_true", help="Install the autopilot skill, workflow and automation scripts.")
     setup.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
     setup.add_argument("--with-omc-cleanup", action="store_true", help="Install the optional read-only omc-cleanup skill.")
     setup.add_argument("--with-omc-dashboard", action="store_true", help="Install the optional omc-dashboard skill.")
     setup.add_argument("--with-omc-ship", action="store_true", help="Install the optional omc-ship skill.")
     setup.add_argument("--with-pr-create", action="store_true", help="Install pr-create and its omc-ship prerequisite.")
-    setup.add_argument("--with-research-tasks", action="store_true", help="Install bundled research task definitions.")
+    setup.add_argument("--with-research-tasks", action="store_true", help="Install research tasks and their automation scripts.")
     setup.add_argument("--with-shared-lessons", action="store_true", help="Install bundled shared lessons.")
     setup.add_argument(
         "--skip-session-start",
@@ -1398,7 +1398,7 @@ def main() -> int:
     if args.command == "autopilot" and getattr(args, "task_file", None) is not None:
         autopilot_script = kit / "scripts" / "omc_autopilot.py"
         if not autopilot_script.exists():
-            raise SystemExit(f"[ERROR] omc_autopilot.py 없음: {autopilot_script}")
+            ap.error("자동 실행·작업 조율에는 --with-omc-autopilot 또는 --with-research-tasks 설치가 필요합니다.")
         ap_args = ["run", "--task", str(args.task_file.resolve())]
         if args.recovery_evidence is not None:
             if not args.recovery_step or not args.recovery_reviewer or not args.confirm_not_executed or args.dry_run:
@@ -1422,7 +1422,7 @@ def main() -> int:
     if args.command == "orchestrate":
         orchestrator_script = kit / "scripts" / "omc_orchestrator.py"
         if not orchestrator_script.exists():
-            raise SystemExit(f"[ERROR] omc_orchestrator.py 없음: {orchestrator_script}")
+            ap.error("자동 실행·작업 조율에는 --with-omc-autopilot 또는 --with-research-tasks 설치가 필요합니다.")
         ap_args = ["--request", args.request, "--target", str(args.target.resolve())]
         if args.dry_run:
             ap_args.append("--dry-run")
