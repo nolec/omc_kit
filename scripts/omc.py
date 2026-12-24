@@ -25,6 +25,9 @@ def _kit_root() -> Path:
 
 def _run_script(script: Path, argv: list[str]) -> int:
     if not script.exists():
+        if script.name.startswith("omc_product_value_"):
+            print("제품 가치 실험은 원본 omc_kit에서 실행하세요.", file=sys.stderr)
+            return 2
         raise FileNotFoundError(script)
     sys.argv = [str(script), *argv]
     script_dir = str(script.parent.resolve())

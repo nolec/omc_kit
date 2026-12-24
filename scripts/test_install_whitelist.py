@@ -112,7 +112,13 @@ def test_install_copies_version_contract_without_project_version_file(
 def test_default_omits_research_scripts_and_receipt_entries(installed_target: Path) -> None:
     from omc_source_hash import NON_DEFAULT_SCRIPTS
 
-    assert len(NON_DEFAULT_SCRIPTS) == 40
+    assert len(NON_DEFAULT_SCRIPTS) == 44
+    assert {
+        "omc_product_value_acceptance.py",
+        "omc_product_value_evidence_bundle.py",
+        "omc_product_value_preregistration.py",
+        "omc_product_value_v4_freeze.py",
+    } <= NON_DEFAULT_SCRIPTS
     source = {p.name for p in _SCRIPTS_DIR.glob("omc*.py")}
     assert NON_DEFAULT_SCRIPTS <= source
     assert _scripts(installed_target) & source == source - NON_DEFAULT_SCRIPTS
@@ -139,7 +145,8 @@ def test_default_reinstall_preserves_prior_tools(installed_target: Path, options
         original = (_SCRIPTS_DIR / name).read_bytes()
         digest = hashlib.sha256(original).hexdigest()
         path = installed_target / "scripts" / name
-        expected[path] = original if name != "omc_health.py" else b"# local version\n"
+        edited = name in {"omc_health.py", "omc_product_value_acceptance.py"}
+        expected[path] = b"# local version\n" if edited else original
         path.write_bytes(expected[path])
         data["entries"][f"scripts/{name}"] = dict(
             data["entries"]["scripts/omc.py"], source_sha256=digest, target_sha256=digest
@@ -150,3 +157,18 @@ def test_default_reinstall_preserves_prior_tools(installed_target: Path, options
     assert all(path.read_bytes() == content for path, content in expected.items())
     entries = json.loads(receipt.read_text())["entries"]
     assert all(entries[f"scripts/{name}"]["policy"] == "preserve" for name in NON_DEFAULT_SCRIPTS)
+
+
+def test_missing_product_value_commands_direct_users_to_kit(installed_target: Path) -> None:
+    for command, action in (
+        ("product-value-preregistration", "validate"),
+        ("product-value-evidence", "verify"),
+        ("product-value-acceptance", "validate"),
+        ("product-value-freeze", "validate"),
+    ):
+        result = subprocess.run(
+            [sys.executable, "-B", "scripts/omc.py", command, action],
+            cwd=installed_target, capture_output=True, text=True,
+        )
+        assert result.returncode == 2, result.stderr
+        assert "omc_kit" in result.stderr and "Traceback" not in result.stderr
