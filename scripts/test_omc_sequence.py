@@ -530,7 +530,10 @@ def test_omc_entrypoint_exposes_sequence_command_and_fails_closed(tmp_path):
     assert payload["external_call_count"] == 0
 
 
-def test_setup_deploys_sequence_adapter():
+def test_setup_deploys_sequence_adapter_only_for_research():
     import install
 
-    assert "omc_sequence.py" in install._deployed_script_names(Path(__file__).parents[1])
+    root = Path(__file__).parents[1]
+    assert "omc_sequence.py" not in install._deployed_script_names(root)
+    assert "omc_sequence.py" not in install._deployed_script_names(root, autopilot=True)
+    assert "omc_sequence.py" in install._deployed_script_names(root, research_tasks=True)

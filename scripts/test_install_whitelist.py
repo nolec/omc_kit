@@ -47,7 +47,10 @@ _EXPECTED_SCRIPTS = {
     "omc_version.py",
 }
 
+_RESEARCH_EXECUTION = {"omc_sequence.py", "omc_n_child_scheduler.py", "omc_n_child_acceptance.py"}
+
 _AUTOMATION = {
+    "omc_executor_shadow.py", "omc_scope.py",
     "omc_autopilot.py", "omc_autopilot_safe.py", "omc_autopilot_workspace.py",
     "omc_autopilot_workflow.py", "omc_mission.py", "omc_codex_output_readability.py",
     "omc_orchestrator.py",
@@ -117,8 +120,9 @@ def test_install_copies_version_contract_without_project_version_file(
 def test_default_omits_research_scripts_and_receipt_entries(installed_target: Path) -> None:
     from omc_source_hash import NON_DEFAULT_SCRIPTS
 
-    assert len(NON_DEFAULT_SCRIPTS) == 51
-    assert _AUTOMATION <= NON_DEFAULT_SCRIPTS
+    assert len(NON_DEFAULT_SCRIPTS) == 56
+    assert _AUTOMATION | _RESEARCH_EXECUTION <= NON_DEFAULT_SCRIPTS
+    assert "omc_scope_check.py" in _scripts(installed_target)
     assert {
         "omc_product_value_acceptance.py",
         "omc_product_value_evidence_bundle.py",
@@ -151,7 +155,10 @@ def test_default_reinstall_preserves_prior_tools(installed_target: Path, options
         original = (_SCRIPTS_DIR / name).read_bytes()
         digest = hashlib.sha256(original).hexdigest()
         path = installed_target / "scripts" / name
-        edited = name in {"omc_health.py", "omc_product_value_acceptance.py", "omc_mission.py"}
+        edited = name in {
+            "omc_health.py", "omc_product_value_acceptance.py", "omc_mission.py",
+            "omc_scope.py", "omc_sequence.py",
+        }
         expected[path] = b"# local version\n" if edited else original
         path.write_bytes(expected[path])
         data["entries"][f"scripts/{name}"] = dict(
@@ -193,6 +200,24 @@ def test_automation_options_share_scripts_only(tmp_path, setup, flags):
         assert (tmp_path / "scripts" / name).read_bytes() == (_SCRIPTS_DIR / name).read_bytes()
         assert entries[f"scripts/{name}"]["policy"] == "managed_exact"
     research = "--with-research-tasks" in flags
+    for name in _RESEARCH_EXECUTION:
+        assert (tmp_path / "scripts" / name).exists() == research
+        assert (f"scripts/{name}" in entries) == research
     assert (tmp_path / "scripts/omc_observed_collect_batch.py").exists() == research
     assert bool(list((tmp_path / ".omc/tasks").glob("*.json"))) == research
     assert (tmp_path / ".agents/skills/omc-autopilot/SKILL.md").exists() == ("--with-omc-autopilot" in flags)
+
+
+@pytest.mark.parametrize("args", [
+    ["execute-sequence", "--request-file", "missing.json"],
+    ["execute-n-child", "--grant-file", "grant", "--prompts-file", "prompts",
+     "--dag-ledger", "dag", "--child-ledger", "child", "--provider-adapter", "adapter"],
+    ["n-child-acceptance", "validate"],
+])
+def test_missing_research_execution_guides_install(installed_target, args):
+    result = subprocess.run(
+        [sys.executable, "-B", "scripts/omc.py", *args],
+        cwd=installed_target, capture_output=True, text=True,
+    )
+    assert result.returncode == 2
+    assert "--with-research-tasks" in result.stderr and "Traceback" not in result.stderr

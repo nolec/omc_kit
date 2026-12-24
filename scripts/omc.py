@@ -25,6 +25,9 @@ def _kit_root() -> Path:
 
 def _run_script(script: Path, argv: list[str]) -> int:
     if not script.exists():
+        if script.name in {"omc_sequence.py", "omc_n_child_scheduler.py", "omc_n_child_acceptance.py"}:
+            print("순차·병렬 실행에는 --with-research-tasks 설치가 필요합니다.", file=sys.stderr)
+            return 2
         if script.name.startswith("omc_product_value_"):
             print("제품 가치 실험은 원본 omc_kit에서 실행하세요.", file=sys.stderr)
             return 2

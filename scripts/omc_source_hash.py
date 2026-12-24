@@ -28,6 +28,9 @@ _EXCLUDED_FILES = {".DS_Store", ".coverage", "coverage.xml", "junit.xml"}
 _EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
 # Research tasks invoke these tools, but ordinary installations do not need them.
 RESEARCH_TASK_SCRIPTS = frozenset({
+    "omc_sequence.py",
+    "omc_n_child_scheduler.py",
+    "omc_n_child_acceptance.py",
     "omc_observed_collect_batch.py",
     "omc_skill_benchmark.py",
 })
@@ -39,6 +42,9 @@ AUTOMATION_SCRIPTS = frozenset({
     "omc_codex_output_readability.py",
     "omc_mission.py",
     "omc_orchestrator.py",
+    # The orchestrator imports executor_shadow, which uses scope normalization.
+    "omc_executor_shadow.py",
+    "omc_scope.py",
 })
 NON_DEFAULT_SCRIPTS = RESEARCH_TASK_SCRIPTS | AUTOMATION_SCRIPTS | frozenset({
     "omc_absolute_acceptability_pilot.py",

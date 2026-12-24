@@ -400,5 +400,7 @@ python3 scripts/omc.py skill-cohort record-followup --target /path/to/project --
 
 ## 내부 연구 명령 (참고)
 
-`product-value-*`, `execute-n-child`, acceptance·evidence 명령은 OMC 자체를 검증하는 내부 research 명령입니다. 기존 자동화와 호환되도록 직접 호출은 유지하지만 루트 `--help`의 일반 사용 목록에는 노출하지 않습니다.
+`execute-sequence`, `execute-n-child`, `n-child-acceptance`는 원본 키트 또는 `--with-research-tasks`로 설치한 프로젝트에서 사용합니다. `--with-omc-autopilot`은 이 세 명령을 제외하고 작업 조율에 필요한 공통 모듈을 설치합니다. `scope-check`는 기본 설치에 포함됩니다.
+
+`product-value-*`는 원본 키트에서 실행합니다. 이들 명령은 OMC 자체를 검증하는 내부 research 명령입니다. 기존 자동화와 호환되도록 직접 호출은 유지하지만 루트 `--help`의 일반 사용 목록에는 노출하지 않습니다.
 이 research 실행은 일반 개발 작업의 완료율·사용자 마찰 관찰 표본에 포함하지 않습니다.
