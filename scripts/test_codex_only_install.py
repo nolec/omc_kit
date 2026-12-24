@@ -748,57 +748,22 @@ def _run_goal_install(tmp_path, launcher, *options):
     return subprocess.run(base + ["--target", str(target), *options], capture_output=True, text=True, env=env)
 
 
-def test_task_goal_hooks_are_opt_in_and_preserve_existing_hooks(tmp_path):
+@pytest.mark.parametrize("launcher", ["install", "omc"])
+def test_retired_goal_is_not_installed_or_reactivated(tmp_path, launcher):
     target = tmp_path / "project"
-    subprocess.run(["git", "init", "-q", str(target)], check=True)
-    result = _run_goal_install(tmp_path, "install", "--with-wip-notice")
+    target.mkdir()
+    for flag in ("--with-task-goal", "--without-task-goal"):
+        result = _run_goal_install(tmp_path, launcher, flag)
+        assert result.returncode != 0 and flag in result.stderr
+    record = target / ".omc/state/task-goals/existing.json"
+    record.parent.mkdir(parents=True)
+    record.write_bytes(b"existing goal")
+    result = _run_goal_install(tmp_path, launcher, "--with-wip-notice")
     assert result.returncode == 0, result.stderr
-    path = target / ".codex/hooks.json"
-    original = json.loads(path.read_bytes())
-    assert all("omc_task_goal.py" not in str(group) for groups in original["hooks"].values() for group in groups)
-    for event in ("SessionStart", "UserPromptSubmit"):
-        original["hooks"][event].insert(0, {"hooks": [{"type": "command", "command": f"echo user-{event}"}]})
-    path.write_text(json.dumps(original))
-    result = _run_goal_install(tmp_path, "omc", "--with-task-goal")
-    assert result.returncode == 0, result.stdout + result.stderr
-    enabled = path.read_bytes()
-    for event in ("SessionStart", "UserPromptSubmit"):
-        groups = json.loads(enabled)["hooks"][event]
-        assert groups[:-1] == original["hooks"][event]
-        assert "omc_task_goal.py" in groups[-1]["hooks"][0]["command"]
-    for options in [("--with-task-goal",), (), ("--force",)]:
-        result = _run_goal_install(tmp_path, "install", *options)
-        assert result.returncode == 0, result.stderr
-        assert path.read_bytes() == enabled
-    check = next(c for c in omc_doctor.run_checks(target) if c.label == "Codex OMC task goal")
-    assert check.ok and "enabled" in check.detail and "전달 미확인" in check.detail
-    assert subprocess.run([sys.executable, "-B", str(ROOT / "scripts/omc_install_audit.py"),
-                           "--strict", str(target)], capture_output=True).returncode == 0
-
-
-def test_disable_task_goal_leaves_records_and_other_hooks(tmp_path):
-    target = tmp_path / "project"
-    subprocess.run(["git", "init", "-q", str(target)], check=True)
-    assert _run_goal_install(tmp_path, "install", "--with-wip-notice").returncode == 0
-    hooks = target / ".codex/hooks.json"
-    original = json.loads(hooks.read_bytes())
-    assert _run_goal_install(tmp_path, "install", "--with-task-goal").returncode == 0
-    inputs = {
-        ".omc/state/task-goals/existing.json": b"existing goal",
-        ".omc/wip/latest.json": b"existing WIP",
-        ".superpowers/sdd/plan/progress.md": b"existing plan ledger",
-    }
-    for relative, content in inputs.items():
-        path = target / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-    assert _run_goal_install(tmp_path, "omc", "--without-task-goal").returncode == 0
-    assert json.loads(hooks.read_bytes()) == original
-    for relative, content in inputs.items():
-        assert (target / relative).read_bytes() == content
-    check = subprocess.run(["git", "check-ignore", ".omc/state/task-goals/existing.json"],
-                           cwd=target, text=True, capture_output=True)
-    assert check.returncode == 0 and "task-goals" in check.stdout
+    assert not (target / "scripts/omc_task_goal.py").exists()
+    hooks = (target / ".codex/hooks.json").read_text()
+    assert "omc_wip_notice.py" in hooks and "omc_task_goal.py" not in hooks
+    assert record.read_bytes() == b"existing goal"
 
 
 def test_task_goal_preflight_rejects_partial_registration_without_writes(tmp_path):
@@ -815,14 +780,24 @@ def test_task_goal_preflight_rejects_partial_registration_without_writes(tmp_pat
     assert list(target.iterdir()) == [hooks.parent]
 
 
-@pytest.mark.parametrize("script", ["omc_task_goal.py", "omc_hook_contract.py"])
-def test_task_goal_install_refuses_to_register_preserved_scripts(tmp_path, script):
+@pytest.mark.parametrize("options", [(), ("--force",)])
+def test_retired_goal_reader_survives_upgrade(tmp_path, options):
+    import hashlib
+
     target = tmp_path / "project"
-    local_script = target / "scripts" / script
-    local_script.parent.mkdir(parents=True)
-    local_script.write_text("# Project-owned script\n")
-    result = _run_goal_install(tmp_path, "install", "--with-task-goal")
-    assert result.returncode != 0
-    assert script in result.stdout + result.stderr
-    assert local_script.read_text() == "# Project-owned script\n"
-    assert list(target.iterdir()) == [local_script.parent]
+    target.mkdir()
+    assert _run_goal_install(tmp_path, "install").returncode == 0
+    receipt = target / ".omc/install-receipt.json"
+    data = json.loads(receipt.read_text())
+    rel = "scripts/omc_task_goal.py"
+    reader = target / rel
+    original = b"# prior goal reader\n"
+    reader.write_bytes(original)
+    digest = hashlib.sha256(original).hexdigest()
+    data["entries"][rel] = dict(data["entries"]["scripts/omc_wip_notice.py"],
+                                source_sha256=digest, target_sha256=digest)
+    receipt.write_text(json.dumps(data))
+    result = _run_goal_install(tmp_path, "install", *options)
+    assert result.returncode == 0, result.stderr
+    assert reader.read_bytes() == original
+    assert json.loads(receipt.read_text())["entries"][rel]["policy"] == "preserve"

@@ -244,9 +244,6 @@ def main() -> int:
     wip_notice = setup.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
-    task_goal = setup.add_mutually_exclusive_group()
-    task_goal.add_argument("--with-task-goal", dest="task_goal", action="store_true", default=None)
-    task_goal.add_argument("--without-task-goal", dest="task_goal", action="store_false")
     setup.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
     setup.add_argument("--with-omc-autopilot", action="store_true", help="Install the optional omc-autopilot skill.")
     setup.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
@@ -772,8 +769,6 @@ def main() -> int:
             install_args.append("--force")
         if args.wip_notice is not None:
             install_args.append("--with-wip-notice" if args.wip_notice else "--without-wip-notice")
-        if args.task_goal is not None:
-            install_args.append("--with-task-goal" if args.task_goal else "--without-task-goal")
         if args.with_omc_workflow:
             install_args.append("--with-omc-workflow")
         if args.with_omc_autopilot:

@@ -17,10 +17,8 @@ from omc_git_hooks import CompletionHookResolution, resolve_completion_hook
 from omc_hook_contract import (
     HOOK_CONTRACT_MARKERS,
     HOOK_CONTRACT_SUMMARY,
-    TASK_GOAL_SCRIPTS,
     codex_hooks_disabled,
     configure_managed_codex_hooks,
-    inspect_task_goal_hooks,
     inspect_wip_notice_hooks,
 )
 from omc_source_hash import (
@@ -44,6 +42,7 @@ from omc_setup_gitignore import (
 from omc_version import SourceIdentity, capture_source_identity
 
 AGENTS_OMC_BEGIN = "<!-- OMC:BEGIN -->"
+_RETIRED_GOAL_SCRIPT = "scripts/omc_task_goal.py"
 _RETIRED_HUB_RULE = ".cursor/rules/omc-hub-sync.mdc"
 _RETIRED_HUB_HOOK = ".agent-hooks/omc-hub-push.sh"
 _SOURCE_ONLY_AGENT_HOOKS = {
@@ -522,6 +521,10 @@ def _prune_stale_managed_outputs(
         if not path.exists():
             manifest.pop(rel)
             continue
+        if rel == _RETIRED_GOAL_SCRIPT and path.is_file():
+            # Project-specific hooks may still call the retired reader.
+            entry["policy"] = "preserve"
+            continue
         if not force or not path.is_file():
             continue
         ownership = classify_receipt_entry_ownership(
@@ -702,21 +705,6 @@ def _can_refresh_receipted_file(dst: Path, rel: str, entry: dict[str, str], inst
     receipted = entry.get("policy") == "managed_exact" and ownership == "exclusive_managed"
     return bool((receipted or entry.get("legacy_refresh")) and previous_hash
                 and installed_stat.st_nlink == 1 and _sha256_file(dst) == previous_hash)
-
-
-def _check_task_goal_script_conflicts(
-    source: Path, target: Path, manifest: dict[str, dict[str, str]]
-) -> None:
-    """Do not register an unknown command where setup must preserve a project script."""
-    for name in TASK_GOAL_SCRIPTS:
-        rel = f"scripts/{name}"
-        dst = target / rel
-        if dst.parent.is_symlink() or dst.is_symlink() or (dst.exists() and not dst.is_file()):
-            raise ValueError(f"Cannot enable the OMC task goal with an unsafe script path: {rel}")
-        if not dst.exists() or _sha256_file(dst) == _sha256_file(source / rel):
-            continue
-        if not _can_refresh_receipted_file(dst, rel, manifest.get(rel, {}), dst.stat()):
-            raise ValueError(f"Cannot enable the OMC task goal with a project-owned script: {rel}")
 
 
 def _refresh_receipt_verified_file(
@@ -1127,9 +1115,6 @@ def _main() -> int:
     wip_notice = ap.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
-    task_goal = ap.add_mutually_exclusive_group()
-    task_goal.add_argument("--with-task-goal", dest="task_goal", action="store_true", default=None)
-    task_goal.add_argument("--without-task-goal", dest="task_goal", action="store_false")
     ap.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
     ap.add_argument("--with-omc-autopilot", action="store_true", help="Install the optional omc-autopilot skill.")
     ap.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
@@ -1179,8 +1164,6 @@ def _main() -> int:
     global _INSTALL_POLICY_ROOT, _INSTALL_POLICY_MANIFEST
     manifest_started = time.perf_counter()
     install_manifest = _build_install_manifest(source_kit, tgt)
-    if args.task_goal is True:
-        _check_task_goal_script_conflicts(source_kit, tgt, install_manifest)
     manifest_finished = time.perf_counter()
     _INSTALL_POLICY_ROOT = tgt
     _INSTALL_POLICY_MANIFEST = install_manifest
@@ -1304,7 +1287,7 @@ def _main() -> int:
     if codex_hooks_src.exists():
         _assert_codex_hook_contract(codex_hooks_src)
         configure_managed_codex_hooks(
-            tgt, wip_notice=args.wip_notice, task_goal=args.task_goal,
+            tgt, wip_notice=args.wip_notice,
             default=json.loads(codex_hooks_src.read_text(encoding="utf-8")),
         )
         _register_preserved_output(tgt / ".codex/hooks.json")
@@ -1432,13 +1415,11 @@ def _main() -> int:
     try:
         hook_status = codex_hook_status(
             tgt, wip_notice=inspect_wip_notice_hooks(tgt) == "enabled",
-            task_goal=inspect_task_goal_hooks(tgt) == "enabled",
         )
     except (OSError, ValueError):
         print("[install] Codex 훅 설정 확인 불가 (Codex 설정 → Hooks에서 확인)")
     else:
         print(f"[install] Codex WIP 알림: {hook_status['wip']}")
-        print(f"[install] Codex 작업 목표: {hook_status['task_goal']}")
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
     _reset_install_policy_context()
 

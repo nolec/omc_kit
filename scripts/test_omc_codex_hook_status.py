@@ -52,13 +52,13 @@ for line in sys.stdin:
                     trust = "trusted"
                     if mode == "untrusted" and matcher == "startup":
                         trust = "untrusted"
-                    if mode == "modified" and matcher == "compact":
+                    if mode == "modified" and matcher == "startup":
                         trust = "modified"
                     hooks.append(dict(source="project", sourcePath=str(path), handlerType="command",
                                       command=config["command"], eventName=event[0].lower() + event[1:],
                                       matcher=matcher, trustStatus=trust,
                                       enabled=mode != "disabled_in_codex" or matcher != "startup"))
-                    if mode == "wrong_project" and matcher == "compact":
+                    if mode == "wrong_project" and matcher == "startup":
                         hooks[-1]["sourcePath"] = str(root.parent / ".codex/hooks.json")
         result = {"data": [{"cwd": str(root), "hooks": hooks, "warnings": [], "errors": []}]}
     print(json.dumps({"id": request["id"], "result": result}), flush=True)
@@ -70,22 +70,22 @@ for line in sys.stdin:
     return log
 
 
-@pytest.mark.parametrize(("mode", "wip_status", "goal_status"), [
-    ("trusted", "신뢰됨", "신뢰됨"),
-    ("untrusted", "신뢰 필요", "신뢰됨"),
-    ("modified", "신뢰됨", "신뢰 필요"),
-    ("wrong_project", "신뢰됨", "신뢰 확인 불가"),
-    ("disabled_in_codex", "Codex에서 꺼짐", "신뢰됨"),
-    ("unavailable", "신뢰 확인 불가", "신뢰 확인 불가"),
-    ("timeout", "신뢰 확인 불가", "신뢰 확인 불가"),
+@pytest.mark.parametrize(("mode", "wip_status"), [
+    ("trusted", "신뢰됨"),
+    ("untrusted", "신뢰 필요"),
+    ("modified", "신뢰 필요"),
+    ("wrong_project", "신뢰 확인 불가"),
+    ("disabled_in_codex", "Codex에서 꺼짐"),
+    ("unavailable", "신뢰 확인 불가"),
+    ("timeout", "신뢰 확인 불가"),
 ])
 def test_doctor_reports_effective_trust_without_changing_registration(
-    tmp_path, monkeypatch, codex_protocol, mode, wip_status, goal_status,
+    tmp_path, monkeypatch, codex_protocol, mode, wip_status,
 ):
     root = (tmp_path / "project with spaces").resolve()
     root.mkdir()
     monkeypatch.setenv("HOOK_TEST_MODE", mode)
-    configure_managed_codex_hooks(root, wip_notice=True, task_goal=True)
+    configure_managed_codex_hooks(root, wip_notice=True)
     config = root / ".codex/hooks.json"
     before = config.read_bytes()
     result = subprocess.run(
@@ -94,7 +94,7 @@ def test_doctor_reports_effective_trust_without_changing_registration(
     )
     lines = result.stdout.splitlines()
     assert any("[INFO]" in line and "Codex WIP 알림 진단" in line and wip_status in line for line in lines)
-    assert any("[INFO]" in line and "Codex 작업 목표 진단" in line and goal_status in line for line in lines)
+    assert "Codex 작업 목표" not in result.stdout
     assert config.read_bytes() == before
     assert codex_protocol.read_text().splitlines() == [str(root)]
 
@@ -113,11 +113,10 @@ def test_install_explains_default_and_activation(tmp_path, monkeypatch, codex_pr
 
     default = install()
     assert "Codex WIP 알림: 꺼짐" in default
-    assert "Codex 작업 목표: 꺼짐" in default
+    assert "Codex 작업 목표" not in default
     assert not codex_protocol.exists()
-    enabled = install("--with-wip-notice", "--with-task-goal")
+    enabled = install("--with-wip-notice")
     assert "Codex WIP 알림: 등록됨 · 신뢰 필요" in enabled
-    assert "Codex 작업 목표: 등록됨 · 신뢰됨" in enabled
     assert "Codex 설정 → Hooks" in enabled
     assert codex_protocol.read_text().splitlines() == [str(root)]
 
@@ -127,5 +126,5 @@ def test_install_explains_default_and_activation(tmp_path, monkeypatch, codex_pr
     diagnosis = subprocess.run([sys.executable, "-B", str(target_doctor), "--target", str(root)],
                                capture_output=True, text=True, timeout=12)
     assert diagnosis.returncode == 0, diagnosis.stderr
-    assert "Codex 작업 목표 진단 — 등록됨 · 신뢰됨" in diagnosis.stdout
+    assert "Codex WIP 알림 진단 — 프로젝트 훅 등록됨 · 신뢰 필요" in diagnosis.stdout
     assert codex_protocol.read_text().splitlines() == [str(root), str(root)]

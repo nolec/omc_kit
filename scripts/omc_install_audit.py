@@ -10,7 +10,7 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
-from omc_hook_contract import inspect_task_goal_hooks, task_goal_scripts_are_local
+from omc_hook_contract import inspect_wip_notice_hooks
 from omc_git_hooks import resolve_completion_hook
 from omc_source_hash import source_sha256 as _source_sha256
 from omc_quality_gate import readiness as _quality_gate_readiness
@@ -264,9 +264,7 @@ def audit_target(
     completion_hook = completion_hook_readiness(resolved)
     hook_policy_errors = []
     try:
-        goal = inspect_task_goal_hooks(resolved)
-        if goal == "enabled" and not task_goal_scripts_are_local(resolved):
-            hook_policy_errors.append("hooks:missing-task-goal-script")
+        inspect_wip_notice_hooks(resolved)
     except (OSError, ValueError):
         hook_policy_errors.append("hooks:invalid-project-config-or-unsupported-omc-hook")
     legacy_dir = resolved / "omc_kit" / "templates"

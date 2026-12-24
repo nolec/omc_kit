@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from omc_hook_contract import _notice_group, _task_goal_groups
+from omc_hook_contract import _notice_group
 
 
 def _codex_hook_response(codex: str, root: Path) -> object:
@@ -60,15 +60,11 @@ def _codex_hook_response(codex: str, root: Path) -> object:
                 server.kill()
 
 
-def codex_hook_status(root: Path, *, wip_notice: bool, task_goal: bool) -> dict[str, str]:
-    status = {"wip": "꺼짐", "task_goal": "꺼짐"}
+def codex_hook_status(root: Path, *, wip_notice: bool) -> dict[str, str]:
+    status = {"wip": "꺼짐"}
     expected: dict[str, list[tuple[str, dict]]] = {}
     if wip_notice:
         expected["wip"] = [("sessionStart", _notice_group(root))]
-    if task_goal:
-        groups = _task_goal_groups(root)
-        expected["task_goal"] = [("sessionStart", groups["SessionStart"]),
-                                 ("userPromptSubmit", groups["UserPromptSubmit"])]
     if not expected:
         return status
     unavailable = "등록됨 · 신뢰 확인 불가 (Codex 설정 → Hooks에서 확인)"

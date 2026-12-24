@@ -185,9 +185,8 @@ def codex_hooks_disabled(data: dict) -> bool:
 
 
 _WIP_SCRIPT = "omc_wip_notice.py"
-_GOAL_SCRIPT = "omc_task_goal.py"
-TASK_GOAL_SCRIPTS = (_GOAL_SCRIPT, "omc_hook_contract.py")
 _LEGACY_CODEX_COMMANDS = (
+    "omc_task_goal.py",
     "omc-session-start.sh",
     "omc-prompt-inject.sh",
     "omc-pipeline-check.sh",
@@ -203,15 +202,6 @@ def _notice_group(root: Path) -> dict:
     return {
         "matcher": "startup",
         "hooks": [{"type": "command", "command": f"python3 -B {shlex.quote(str(script))}", "timeout": 8}],
-    }
-
-
-def _task_goal_groups(root: Path) -> dict[str, dict]:
-    script = shlex.quote(str(root / "scripts" / _GOAL_SCRIPT))
-    handler = {"type": "command", "command": f"python3 -B {script} hook", "timeout": 8}
-    return {
-        "UserPromptSubmit": {"hooks": [handler]},
-        "SessionStart": {"matcher": "compact", "hooks": [handler]},
     }
 
 
@@ -260,7 +250,6 @@ def _validate_handler_options(handler: dict, event: str) -> None:
 
 
 def _find_managed_groups(data: dict, root: Path) -> dict[str, int]:
-    expected = _task_goal_groups(root)
     notice = _notice_group(root)
     indices: dict[str, int] = {}
     for event, groups in data["hooks"].items():
@@ -270,15 +259,10 @@ def _find_managed_groups(data: dict, root: Path) -> dict[str, int]:
             if (not isinstance(group, dict) or not isinstance(group.get("hooks"), list)
                     or not isinstance(group.get("matcher", ""), str)):
                 raise ValueError(f"Invalid Codex hook group for {event}")
-            key = None
             if event == "SessionStart" and group == notice:
-                key = "wip"
-            elif group == expected.get(event):
-                key = event
-            if key is not None:
-                if key in indices:
-                    raise ValueError(f"Duplicate OMC managed Codex hook: {key}")
-                indices[key] = index
+                if "wip" in indices:
+                    raise ValueError("Duplicate OMC managed Codex hook: wip")
+                indices["wip"] = index
                 continue
             for handler in group["hooks"]:
                 if not isinstance(handler, dict):
@@ -291,7 +275,7 @@ def _find_managed_groups(data: dict, root: Path) -> dict[str, int]:
                     if not all(_nonempty_text(command) for command in commands):
                         raise ValueError(f"Invalid Codex hook command for {event}")
                     if any(marker in command for command in commands
-                           for marker in (_WIP_SCRIPT, _GOAL_SCRIPT, *_LEGACY_CODEX_COMMANDS)):
+                           for marker in (_WIP_SCRIPT, *_LEGACY_CODEX_COMMANDS)):
                         raise ValueError("Legacy or unrecognized OMC Codex hook")
                 elif kind == "mcp_tool":
                     if not all(_nonempty_text(handler.get(key)) for key in ("server", "tool")):
@@ -303,26 +287,12 @@ def _find_managed_groups(data: dict, root: Path) -> dict[str, int]:
                         raise ValueError(f"Invalid Codex hook prompt for {event}")
                 else:
                     raise ValueError(f"Unknown Codex hook handler for {event}")
-    if ("SessionStart" in indices) != ("UserPromptSubmit" in indices):
-        raise ValueError("Incomplete OMC task goal hook registration")
     return indices
 
 
 def inspect_wip_notice_hooks(root: Path) -> Literal["disabled", "enabled"]:
     _, indices = _read_project_hooks(root)
     return "enabled" if "wip" in indices else "disabled"
-
-
-def inspect_task_goal_hooks(root: Path) -> Literal["disabled", "enabled"]:
-    _, indices = _read_project_hooks(root)
-    return "enabled" if "UserPromptSubmit" in indices else "disabled"
-
-
-def task_goal_scripts_are_local(root: Path) -> bool:
-    scripts = root / "scripts"
-    return not scripts.is_symlink() and all(
-        path.is_file() and not path.is_symlink() for path in (scripts / name for name in TASK_GOAL_SCRIPTS)
-    )
 
 
 def configure_wip_notice_hooks(
@@ -332,7 +302,7 @@ def configure_wip_notice_hooks(
 
 
 def configure_managed_codex_hooks(
-    root: Path, *, wip_notice: bool | None = None, task_goal: bool | None = None,
+    root: Path, *, wip_notice: bool | None = None,
     default: dict | None = None,
 ) -> None:
     """Edit only the exact OMC groups and serialize cooperating writers."""
@@ -345,21 +315,14 @@ def configure_managed_codex_hooks(
         changed = not path.exists() and default is not None
         if changed:
             data = default
-        additions = []
-        removals = []
-        settings = [("wip", "SessionStart", _notice_group(root), wip_notice)]
-        settings.extend((event, event, group, task_goal) for event, group in _task_goal_groups(root).items())
-        for key, event, group, setting in settings:
-            if setting is True and key not in indices:
-                additions.append((event, group))
-            elif setting is False and key in indices:
-                removals.append((event, indices[key]))
         hooks = data["hooks"]
-        for event, index in sorted(removals, reverse=True):
-            del hooks[event][index]
-        for event, group in additions:
-            hooks.setdefault(event, []).append(group)
-        if changed or additions or removals:
+        if wip_notice is True and "wip" not in indices:
+            hooks.setdefault("SessionStart", []).append(_notice_group(root))
+            changed = True
+        elif wip_notice is False and "wip" in indices:
+            del hooks["SessionStart"][indices["wip"]]
+            changed = True
+        if changed:
             _replace_project_hooks(path, data)
     finally:
         os.close(directory)
