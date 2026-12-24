@@ -26,6 +26,51 @@ _EXCLUDED_DIRECTORIES = {
 }
 _EXCLUDED_FILES = {".DS_Store", ".coverage", "coverage.xml", "junit.xml"}
 _EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
+# Research tasks invoke these tools, but ordinary installations do not need them.
+RESEARCH_TASK_SCRIPTS = frozenset({
+    "omc_observed_collect_batch.py",
+    "omc_skill_benchmark.py",
+})
+NON_DEFAULT_SCRIPTS = RESEARCH_TASK_SCRIPTS | frozenset({
+    "omc_absolute_acceptability_pilot.py",
+    "omc_ad_integration_runner.py",
+    "omc_ad_native_supervisor.py",
+    "omc_ad_validation_runtime.py",
+    "omc_changeset_suggest.py",
+    "omc_claude_incremental_value.py",
+    "omc_closure.py",
+    "omc_closure_decision.py",
+    "omc_codex_command_results.py",
+    "omc_codex_subscription_adapter.py",
+    "omc_decision_policy_feasibility.py",
+    "omc_health.py",
+    "omc_openai_responses_transport.py",
+    "omc_peer_trace.py",
+    "omc_plan_gold_signoff.py",
+    "omc_product_value_arm_adapter.py",
+    "omc_product_value_corpus_preflight.py",
+    "omc_product_value_corpus_v2.py",
+    "omc_product_value_environment_probe.py",
+    "omc_product_value_v4_decomposition.py",
+    "omc_provider_backend_conformance.py",
+    "omc_provider_exec_adapter.py",
+    "omc_provider_transport_probe.py",
+    "omc_review_adapter.py",
+    "omc_review_adjudicator_runner.py",
+    "omc_review_baseline_builder.py",
+    "omc_review_blind.py",
+    "omc_review_candidate_builder.py",
+    "omc_review_compare.py",
+    "omc_review_execution_bundle.py",
+    "omc_review_orchestration.py",
+    "omc_review_provider_batch.py",
+    "omc_review_runner.py",
+    "omc_review_v6_adjudication.py",
+    "omc_review_v6_screening.py",
+    "omc_task_review_pilot.py",
+    "omc_termination_observer.py",
+    "omc_work_packet_feasibility.py",
+})
 DEPLOYED_SCRIPT_EXTRAS = {
     "compose_prompt.py",
     "install.py",
@@ -101,7 +146,9 @@ def _is_candidate_file(source_kit: Path, path: Path) -> bool:
     )
 
 
-def is_deployed_script_name(name: str) -> bool:
+def is_deployed_script_name(name: str, *, research_tasks: bool = False) -> bool:
+    if name in NON_DEFAULT_SCRIPTS:
+        return research_tasks and name in RESEARCH_TASK_SCRIPTS
     return name.startswith("omc_") or name in DEPLOYED_SCRIPT_EXTRAS
 
 
@@ -135,7 +182,7 @@ def _iter_installable_source_files(source_kit: Path) -> Iterator[Path]:
     scripts = source_kit / "scripts"
     if scripts.is_dir():
         for path in scripts.iterdir():
-            if is_deployed_script_name(path.name) and _is_candidate_file(source_kit, path):
+            if is_deployed_script_name(path.name, research_tasks=True) and _is_candidate_file(source_kit, path):
                 yield path
 
     for parent, names in (("docs", DEPLOYED_DOCUMENTS), ("prompts", DEPLOYED_PROMPTS)):

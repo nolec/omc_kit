@@ -25,6 +25,7 @@ from omc_source_hash import (
     DEPLOYED_DOCUMENTS,
     DEPLOYED_PROMPTS,
     DEPLOYED_SCRIPT_EXTRAS as _SCRIPTS_EXTRA,
+    NON_DEFAULT_SCRIPTS,
     OMC_WORKFLOW_SKILLS,
     OPTIONAL_CODEX_SKILLS,
     SOURCE_ONLY_DOCUMENTS,
@@ -243,7 +244,7 @@ def _is_bounded_previous_managed_path(relative_path: str) -> bool:
     }
 
 
-def _build_install_manifest(source_kit: Path, target: Path) -> dict[str, dict[str, str]]:
+def _build_install_manifest(source_kit: Path, target: Path, *, research_tasks: bool = False) -> dict[str, dict[str, str]]:
     """Return managed install paths without scanning unrelated project files."""
     manifest: dict[str, dict[str, str]] = {}
     receipt_path = target / INSTALL_RECEIPT
@@ -314,7 +315,7 @@ def _build_install_manifest(source_kit: Path, target: Path) -> dict[str, dict[st
                 "registered_current_install": False,
             }
     for source in sorted((source_kit / "scripts").glob("*.py")):
-        if not is_deployed_script_name(source.name):
+        if not is_deployed_script_name(source.name, research_tasks=research_tasks):
             continue
         rel = f"scripts/{source.name}"
         if rel in manifest:
@@ -520,6 +521,10 @@ def _prune_stale_managed_outputs(
             continue
         if not path.exists():
             manifest.pop(rel)
+            continue
+        if Path(rel).parent == Path("scripts") and path.name in NON_DEFAULT_SCRIPTS and path.is_file():
+            # Existing research tools may still be used locally, even on a force reinstall.
+            entry["policy"] = "preserve"
             continue
         if rel == _RETIRED_GOAL_SCRIPT and path.is_file():
             # Project-specific hooks may still call the retired reader.
@@ -862,12 +867,12 @@ def _merge_agents_template(dst: Path, omc_block: str) -> None:
     _write_generated_file(dst, merged, force=True)
 
 
-def _deployed_script_names(kit_root: Path) -> set[str]:
+def _deployed_script_names(kit_root: Path, *, research_tasks: bool = False) -> set[str]:
     scripts_src = kit_root / "scripts"
     names: set[str] = set()
     if scripts_src.exists():
         for src in sorted(scripts_src.glob("*.py")):
-            if is_deployed_script_name(src.name):
+            if is_deployed_script_name(src.name, research_tasks=research_tasks):
                 names.add(src.name)
     return names
 
@@ -1163,7 +1168,9 @@ def _main() -> int:
     templates = _templates_root(source_kit)
     global _INSTALL_POLICY_ROOT, _INSTALL_POLICY_MANIFEST
     manifest_started = time.perf_counter()
-    install_manifest = _build_install_manifest(source_kit, tgt)
+    migrate_tasks = force and migrate_shared_tasks
+    research_tasks = args.with_research_tasks or migrate_tasks
+    install_manifest = _build_install_manifest(source_kit, tgt, research_tasks=research_tasks)
     manifest_finished = time.perf_counter()
     _INSTALL_POLICY_ROOT = tgt
     _INSTALL_POLICY_MANIFEST = install_manifest
@@ -1175,10 +1182,8 @@ def _main() -> int:
     for name in sorted(DEPLOYED_PROMPTS):
         _copy(source_kit / "prompts" / name, tgt / "prompts" / name, force=force)
 
-    # scripts: 화이트리스트 방식 — 명시된 파일만 배포 (기본값: 제외)
-    # omc_*.py 전체 자동 포함 + 비-omc_ 명시 목록
-    # 새 파일 추가 시 이 목록에 없으면 자동 제외됨 (안전한 기본값)
-    for name in sorted(_deployed_script_names(source_kit)):
+    # Use the same research-task selection for copying and receipt generation.
+    for name in sorted(_deployed_script_names(source_kit, research_tasks=research_tasks)):
         _copy_deployed_script(
             source_kit / "scripts" / name, tgt / "scripts" / name, install_manifest, force=force
         )
@@ -1348,11 +1353,10 @@ def _main() -> int:
 
     if ethos_created:
         _setup_ethos_section5(tgt)
-    migrate_tasks = force and migrate_shared_tasks
     _install_shared_tasks(
         source_kit,
         tgt,
-        enabled=args.with_research_tasks or migrate_tasks,
+        enabled=research_tasks,
         force=migrate_tasks,
         migrate=migrate_tasks,
     )

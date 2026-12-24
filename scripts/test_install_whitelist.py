@@ -8,6 +8,7 @@ test_install_whitelist.py — install.py 화이트리스트 전환 검증
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -30,7 +31,6 @@ _EXPECTED_SCRIPTS = {
     "omc_domain.py",
     "omc_exec.py",
     "omc_guard.py",
-    "omc_health.py",
     "omc_hooks.py",
     "omc_hub_push.py",
     "omc_lesson.py",
@@ -107,3 +107,46 @@ def test_install_copies_version_contract_without_project_version_file(
     assert (installed_target / "scripts" / "omc_version.py").is_file()
     assert (installed_target / "docs" / "omc_versioning.md").is_file()
     assert not (installed_target / "VERSION").exists()
+
+
+def test_default_omits_research_scripts_and_receipt_entries(installed_target: Path) -> None:
+    from omc_source_hash import NON_DEFAULT_SCRIPTS
+
+    assert len(NON_DEFAULT_SCRIPTS) == 40
+    source = {p.name for p in _SCRIPTS_DIR.glob("omc*.py")}
+    assert NON_DEFAULT_SCRIPTS <= source
+    assert _scripts(installed_target) & source == source - NON_DEFAULT_SCRIPTS
+    receipt = json.loads((installed_target / ".omc/install-receipt.json").read_text())
+    assert not {f"scripts/{name}" for name in NON_DEFAULT_SCRIPTS} & receipt["entries"].keys()
+
+
+def test_research_task_commands_remain_available(tmp_path: Path) -> None:
+    subprocess.run([sys.executable, str(_INSTALL_PY), "--target", str(tmp_path),
+                    "--with-research-tasks"], check=True)
+    assert {"omc_observed_collect_batch.py", "omc_skill_benchmark.py"} <= _scripts(tmp_path)
+    assert "omc_health.py" not in _scripts(tmp_path)
+
+
+@pytest.mark.parametrize("options", [[], ["--force"]])
+def test_default_reinstall_preserves_prior_tools(installed_target: Path, options: list[str]) -> None:
+    import hashlib
+    from omc_source_hash import NON_DEFAULT_SCRIPTS
+
+    receipt = installed_target / ".omc/install-receipt.json"
+    data = json.loads(receipt.read_text())
+    expected = {}
+    for name in NON_DEFAULT_SCRIPTS:
+        original = (_SCRIPTS_DIR / name).read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        path = installed_target / "scripts" / name
+        expected[path] = original if name != "omc_health.py" else b"# local version\n"
+        path.write_bytes(expected[path])
+        data["entries"][f"scripts/{name}"] = dict(
+            data["entries"]["scripts/omc.py"], source_sha256=digest, target_sha256=digest
+        )
+    receipt.write_text(json.dumps(data))
+    subprocess.run([sys.executable, str(_INSTALL_PY), "--target", str(installed_target),
+                    *options], check=True, stdin=subprocess.DEVNULL)
+    assert all(path.read_bytes() == content for path, content in expected.items())
+    entries = json.loads(receipt.read_text())["entries"]
+    assert all(entries[f"scripts/{name}"]["policy"] == "preserve" for name in NON_DEFAULT_SCRIPTS)
