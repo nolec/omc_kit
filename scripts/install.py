@@ -76,6 +76,10 @@ _LEGACY_SHIP_GUIDE_HASHES = {
 _LEGACY_SHIP_SCRIPT_HASHES = {
     "scripts/omc_role_suggest.py": "b058b8b5e527844855b977efdcdf606b3d19d96b77c8a00abaf6db4ad4b4b524",
     "scripts/omc_skill_check.py": "57613acfbe7a4c2fd4355ee18527c9fc5573812502569c8259b280f9d1f7e6ed",
+    # Standalone launchers shipped at 3c74c24e, before prompt failure guards.
+    "scripts/omc_chat.py": "f436ea0e517dd789147f10384817b02c2bd5a93722abf1ec03077019271b6aec",
+    "scripts/omc_exec.py": "1d9e5c28cbc60d8f56c81a01a511dcadc6e3388d968db4c61446f90efb5d0348",
+    "run": "b3bf25c1679e3467b01219e7b7f30b92e68d62ec10b90f4beb9069901fb75c7e",
 }
 _CODEX_SKILL_ROOT = Path(".agents/skills")
 _WIP_SKILL_ROOT = _CODEX_SKILL_ROOT / "omc-wip"
@@ -1221,8 +1225,19 @@ def _main() -> int:
     run_template = templates / "run"
     if run_template.exists():
         dst = tgt / "run"
-        _copy(run_template, dst, force=force)
-        _ensure_executable(dst)
+        if dst.is_symlink() or (dst.exists() and not dst.is_file()):
+            install_manifest.pop("run", None)
+        elif force or not dst.exists():
+            _copy(run_template, dst, force=force)
+            _ensure_executable(dst)
+        else:
+            entry = install_manifest.get("run", {})
+            if entry.get("previous_target_sha256") in {
+                _LEGACY_SHIP_SCRIPT_HASHES.get("run"), _sha256_file(run_template),
+            }:
+                _refresh_receipt_verified_file(run_template, dst, "run", entry)
+            else:
+                _register_preserved_output(dst)
 
     # Bootstrap instructions for agentic tools.
     # 타겟에 파일이 이미 있으면 OMC 섹션만 추가, 없으면 전체 복사.

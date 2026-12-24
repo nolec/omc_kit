@@ -331,6 +331,43 @@ class TestSkillTemplateSsot(unittest.TestCase):
                 self.assertEqual((target / unchanged).stat().st_mtime_ns, unchanged_mtime)
                 self.assertEqual(entries[unchanged]["policy"], "managed_exact")
 
+    def test_preserved_launcher_refresh_requires_both_legacy_hashes(self):
+        root = Path(__file__).resolve().parent.parent
+        files = ("scripts/omc_chat.py", "scripts/omc_exec.py", "run")
+        previous = b"# old OMC launcher\n"
+        digest = hashlib.sha256(previous).hexdigest()
+        for case in ("verified", "edited", "wrong_receipt", "wrong_target"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp).resolve()
+                command = [str(root / "scripts/install.py"), "--target", str(target)]
+                subprocess.run([sys.executable, "-B", *command], check=True, capture_output=True)
+                receipt_path = target / ".omc/install-receipt.json"
+                receipt = json.loads(receipt_path.read_text())
+                if case == "wrong_target":
+                    receipt["target"] = str(target / "elsewhere")
+                content = previous + b"# local\n" if case == "edited" else previous
+                for name in files:
+                    (target / name).write_bytes(content)
+                    receipt["entries"][name].update(
+                        policy="preserve", ownership="preserved", status="preserved",
+                        source_sha256="", target_sha256="0" * 64 if case == "wrong_receipt" else digest,
+                    )
+                receipt_path.write_text(json.dumps(receipt))
+                with (
+                    patch.dict(_install._LEGACY_SHIP_SCRIPT_HASHES, dict.fromkeys(files, digest)),
+                    patch.object(sys, "argv", command),
+                    patch.object(_install, "_INSTALL_POLICY_ROOT"),
+                    patch.object(_install, "_INSTALL_POLICY_MANIFEST"),
+                ):
+                    self.assertEqual(_install.main(), 0)
+                entries = json.loads(receipt_path.read_text())["entries"]
+                for name in files:
+                    source = root / ("templates/run" if name == "run" else name)
+                    expected = source.read_bytes() if case == "verified" else content
+                    self.assertEqual((target / name).read_bytes(), expected, name)
+                    self.assertEqual(entries[name]["policy"], "managed_exact" if case == "verified" else "preserve")
+                self.assertTrue((target / "run").stat().st_mode & 0o100)
+
     def test_normal_reinstall_refreshes_untouched_legacy_ship_scripts(self):
         root = Path(__file__).resolve().parent.parent
         files = ("scripts/omc_role_suggest.py", "scripts/omc_skill_check.py")
