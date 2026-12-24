@@ -49,9 +49,9 @@ REQUIRED_BEHAVIOR_MARKERS = [
     "diff 또는 plan",
     "입력 부족",
     "고정 QA 생성 불가",
-    "omc-plan",
-    "omc-review",
-    "omc-ship",
+    "검증할 변경 범위",
+    "코드 리스크 검토",
+    "배포 승인",
     "코드 리뷰를 하지 않습니다",
     "배포 게이트를 대신하지 않습니다",
     "주추천 1개",
@@ -77,7 +77,7 @@ VALID_QA_SAMPLE = """
 우선순위 높은 QA 5개:
 1. 모바일 쿠폰 적용
 실행 결과 아님: 아직 체크리스트 생성만 완료
-추천 다음 스킬: $omc-review
+다음 추천: 모바일에서 만료 쿠폰 오류 표시 확인
 """
 
 INVALID_QA_SAMPLE = """
@@ -121,7 +121,7 @@ def _validate_qa_output(sample: str) -> list[str]:
         "regression": r"회귀 포인트:.*1\.",
         "top5": r"우선순위 높은 QA 5개:.*1\.",
         "not_executed": r"실행 결과 아님:\s*\S",
-        "next_skill": r"추천 다음 스킬:\s*\$omc-(review|ship|plan)",
+        "next_action": r"다음 추천:\s*모바일에서 만료 쿠폰 오류 표시 확인",
     }
     return [
         name
@@ -207,7 +207,7 @@ def test_valid_qa_output_fixture_has_required_structure():
 
 def test_invalid_qa_output_fixture_exposes_weak_checklist():
     failures = _validate_qa_output(INVALID_QA_SAMPLE)
-    assert {"feature", "flow", "user", "env", "normal", "exception", "regression", "top5", "not_executed", "next_skill"}.issubset(set(failures))
+    assert {"feature", "flow", "user", "env", "normal", "exception", "regression", "top5", "not_executed", "next_action"}.issubset(set(failures))
 
 
 def test_qa_distinguishes_prior_evidence_and_execution_from_proposals():

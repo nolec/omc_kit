@@ -38,7 +38,7 @@ REQUIRED_SEQUENCE = [
     "주의할 SSOT/금지 경로",
     "최근 작업 흔적",
     "다음 읽을 파일 3개",
-    "추천 다음 스킬",
+    "추천 다음 행동",
 ]
 
 REQUIRED_BEHAVIOR_MARKERS = [
@@ -50,7 +50,7 @@ REQUIRED_BEHAVIOR_MARKERS = [
     "tree dump 금지",
     "README 재요약 금지",
     "$omc-status",
-    "$omc-plan",
+    "구현 범위 확인",
     "자동으로 진행하지는 않습니다.",
 ]
 
@@ -76,7 +76,7 @@ VALID_REENTRY_SAMPLE = """
 1. README.md
 2. scripts/omc.py
 3. .omc/notepad.md
-추천 다음 스킬: $omc-plan
+추천 다음 행동: 구현 범위 확인
 """
 
 INVALID_REENTRY_SAMPLE = """
@@ -115,7 +115,7 @@ def _validate_reentry_output(sample: str) -> list[str]:
         "ssot": r"주의할 SSOT/금지 경로:\s*\S",
         "recent": r"최근 작업 흔적:\s*\S",
         "reading_list": r"다음 읽을 파일 3개:.*1\..*2\..*3\.",
-        "next_skill": r"추천 다음 스킬:\s*\$omc-(status|plan|review|investigate)",
+        "next_skill": r"추천 다음 행동:\s*(?:\$omc-status|구현 범위 확인)",
     }
     return [
         name

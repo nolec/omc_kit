@@ -52,7 +52,7 @@ REQUIRED_SEQUENCE = [
     "기존 교훈 후보 발견",
     "한 파일 = 한 교훈",
     "BM25 자동 주입",
-    "$omc-retro",
+    "교훈을 적용할 작업",
 ]
 
 REQUIRED_BEHAVIOR_MARKERS = [
@@ -68,7 +68,7 @@ REQUIRED_BEHAVIOR_MARKERS = [
 REQUIRED_RECOMMENDATION_MARKERS = [
     "다음 추천",
     "주추천 1개",
-    "$omc-retro",
+    "교훈 적용 확인",
     "세션 계속",
     "사용자 선택 대기",
 ]
@@ -86,7 +86,7 @@ VALID_LESSON_SAMPLE = """
 태그: general
 verify: python3 -m pytest
 확인: python3 scripts/omc_lesson.py list
-다음 액션: $omc-retro
+다음 액션: 교훈 적용 확인
 """
 
 INVALID_LESSON_SAMPLE = """
@@ -126,7 +126,7 @@ def _validate_lesson_output(sample: str) -> list[str]:
         "tags": r"태그:\s*(general|[a-z0-9_, -]+)",
         "verify": r"verify:\s*\S",
         "confirm": r"python3 scripts/omc_lesson.py (list|search|show)",
-        "next_action": r"\$omc-retro|세션 계속",
+        "next_action": r"교훈 적용 확인|세션 계속",
     }
     return [
         name

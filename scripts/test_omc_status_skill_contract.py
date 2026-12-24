@@ -44,11 +44,11 @@ REQUIRED_SEQUENCE = [
     "변경 분류",
     "차단/주의",
     "다음 액션",
-    "$omc-plan",
-    "$omc-task",
+    "최신 요청 확인",
     "$omc-review",
-    "$omc-ship",
-    "$omc-retro",
+    "첫 미완료 작업 확인",
+    "배포 조건 확인",
+    "추가 작업 없음",
 ]
 
 REQUIRED_BEHAVIOR_MARKERS = [
@@ -84,11 +84,11 @@ REQUIRED_SAFETY_MARKERS = [
 REQUIRED_RECOMMENDATION_MARKERS = [
     "## 다음 추천",
     "주추천 1개",
-    "$omc-plan",
-    "$omc-task",
+    "최신 요청 확인",
     "$omc-review",
-    "$omc-ship",
-    "$omc-retro",
+    "첫 미완료 작업 확인",
+    "배포 조건 확인",
+    "추가 작업 없음",
     "사용자 선택 대기",
     "자동으로 진행하지는 않습니다.",
 ]
@@ -112,7 +112,7 @@ Git 상태: main...origin/main [ahead 8]
 reroute 이유: stale 세션이라 지금 task/review로 가면 요청 문맥이 엇갈린다
 delay 이유: 요청 범위가 확인되지 않아 ship 판단을 보류한다
 재개 조건: 현재 요청 재정렬 후 커밋 범위를 다시 확정한다
-다음 액션: $omc-plan으로 현재 요청 재정렬
+다음 액션: 최신 요청 확인
 """
 
 VALID_STATUS_SAMPLE_WITHOUT_REROUTE = """
@@ -157,7 +157,7 @@ def _validate_status_output(sample: str) -> list[str]:
         "git": r"Git 상태:\s*\S",
         "classification": r"변경 분류:.*staged.*unstaged.*요청 범위.*\.omc 실행 아티팩트.*untracked",
         "warning": r"차단/주의:\s*\S",
-        "next_action": r"다음 액션:.*(?:\$omc-(?:plan|task|review|ship|retro)|사용자 선택 대기)",
+        "next_action": r"다음 액션:.*(?:\$omc-review|최신 요청 확인|첫 미완료 작업 확인|배포 조건 확인|추가 작업 없음|사용자 선택 대기)",
     }
     failures = [
         name
@@ -260,10 +260,10 @@ def test_status_skill_prioritizes_current_bottleneck_over_default_pipeline():
     text = _read(REQUIRED_STATUS_SKILL_PATHS[0])
     for marker in [
         "현재 병목 > 기본 파이프라인",
-        "요청 stale 또는 문맥 엇갈림 → `$omc-plan`",
+        "요청 stale 또는 문맥 엇갈림 → 최신 요청 확인",
         "사용자가 상태만 확인 중이거나 다음 단계를 아직 고르지 않음 → 사용자 선택 대기",
-        "요청 범위가 확인되고 품질 확인이 병목이면 → `$omc-review`",
-        "리뷰 통과 + 배포 의도 명시 + ship 차단 없음 → `$omc-ship`",
+        "요청 범위가 확인되고 품질 확인이 병목이면 → 코드 리뷰 요청 (설치된 경우에만 `$omc-review`)",
+        "리뷰 통과 + 배포 의도 명시 + ship 차단 없음 → 배포 조건 확인",
     ]:
         assert marker in text
 

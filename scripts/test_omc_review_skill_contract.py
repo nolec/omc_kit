@@ -72,7 +72,7 @@ REQUIRED_DECISION_OUTPUT_MARKERS = [
     "next_action",
     "판정 결과",
     "리스크 요약",
-    "다음 스킬 1개",
+    "다음 행동 1개",
 ]
 
 REQUIRED_DECISION_TABLE_MARKERS = [
@@ -118,8 +118,8 @@ VALID_REVISE_REVIEW_RECOMMENDATION_SAMPLE = """
 판정: REVISE
 VERDICT: REVISE
 다음 추천:
-- 주추천 1개, 우선순위: REVISE/BLOCK면 `$omc-task`
-- APPROVE/APPROVE WITH NOTES + 배포 준비 명시 + ship_intent_explicit=yes면 `$omc-ship`
+- 주추천 1개, 우선순위: REVISE/BLOCK면 `우선 수정할 항목`
+- APPROVE/APPROVE WITH NOTES + 배포 준비 명시 + ship_intent_explicit=yes면 `배포 준비 점검`
 - APPROVE/APPROVE WITH NOTES + 배포 준비 미명시 또는 user_selection_needed=yes면 사용자 선택 대기
 - 자동으로 진행하지는 않습니다.
 """
@@ -127,7 +127,7 @@ VERDICT: REVISE
 VALID_REVIEW_DECISION_OUTPUT_SAMPLE = """
 decision: REVISE / APPROVE (판정 결과)
 risk: HIGH / MED / LOW (리스크 요약)
-next_action: $omc-task / $omc-ship / 사용자 선택 대기 (다음 스킬 1개)
+next_action: 우선 수정할 항목 / 배포 준비 점검 / 사용자 선택 대기 (다음 행동 1개)
 """
 
 VALID_REVIEW_DECISION_TABLE_SAMPLE = """
@@ -174,7 +174,7 @@ def _extract_primary_recommendation(sample: str) -> str:
             continue
         if "사용자 선택 대기" in line:
             return "사용자 선택 대기"
-        match = re.search(r"(\$omc-[a-z-]+)", line)
+        match = re.search(r"(우선 수정할 항목|배포 준비 점검)", line)
         if match:
             return match.group(1)
     raise AssertionError("primary recommendation not found")
@@ -312,10 +312,10 @@ def test_review_skill_recommendations_match_verdict_buckets():
         "다음 추천",
         "우선순위",
         "REVISE/BLOCK",
-        "$omc-task",
+        "우선 수정할 항목",
         "APPROVE/APPROVE WITH NOTES",
         "배포 준비 명시",
-        "$omc-ship",
+        "배포 준비 점검",
         "사용자 선택 대기",
         "배포 준비 미명시",
         "자동으로 진행하지는 않습니다.",
@@ -341,12 +341,12 @@ def test_review_skill_next_recommendation_lines_each_resolve_to_one_action():
             lines.append(line)
     assert lines, "expected review recommendation lines"
     for line in lines:
-        actions = re.findall(r"(\$omc-[a-z-]+|사용자 선택 대기)", line)
+        actions = re.findall(r"(우선 수정할 항목|배포 준비 점검|사용자 선택 대기)", line)
         assert len(actions) == 1, f"line must resolve to one action: {line}"
 
 
-def test_review_recommendation_fixture_routes_revise_to_task():
-    assert _extract_primary_recommendation(VALID_REVISE_REVIEW_RECOMMENDATION_SAMPLE) == "$omc-task"
+def test_review_recommendation_fixture_identifies_revision():
+    assert _extract_primary_recommendation(VALID_REVISE_REVIEW_RECOMMENDATION_SAMPLE) == "우선 수정할 항목"
 
 
 def test_valid_review_decision_output_fixture_declares_review_specific_meaning():
@@ -362,13 +362,13 @@ def test_valid_review_decision_table_fixture_declares_common_axes():
 def test_review_recommendation_fixture_keeps_single_next_action_per_state():
     sample = """
 다음 추천:
-- REVISE/BLOCK면 `$omc-task`
-- APPROVE/APPROVE WITH NOTES + 배포 준비 명시 + ship_intent_explicit=yes면 `$omc-ship`
+- REVISE/BLOCK면 `우선 수정할 항목`
+- APPROVE/APPROVE WITH NOTES + 배포 준비 명시 + ship_intent_explicit=yes면 `배포 준비 점검`
 - APPROVE/APPROVE WITH NOTES + 배포 준비 미명시 또는 user_selection_needed=yes면 사용자 선택 대기
 """
     lines = [line.strip() for line in sample.splitlines() if line.strip().startswith("-")]
     for line in lines:
-        actions = re.findall(r"(\$omc-[a-z-]+|사용자 선택 대기)", line)
+        actions = re.findall(r"(우선 수정할 항목|배포 준비 점검|사용자 선택 대기)", line)
         assert len(actions) == 1, f"line must resolve to one action: {line}"
 
 
@@ -376,8 +376,8 @@ def test_review_skill_prioritizes_current_bottleneck_over_default_pipeline():
     text = _read(REQUIRED_REVIEW_SKILL_PATHS[0])
     for marker in [
         "현재 병목 > 기본 파이프라인",
-        "REVISE/BLOCK면 `$omc-task`",
-        "배포 준비 명시 + ship_intent_explicit=yes면 `$omc-ship`",
+        "REVISE/BLOCK면 `우선 수정할 항목`",
+        "배포 준비 명시 + ship_intent_explicit=yes면 `배포 준비 점검`",
         "배포 준비 미명시 또는 user_selection_needed=yes면 내부 라우팅은 사용자 선택 대기",
         "화면에는 실제 선택",
     ]:
