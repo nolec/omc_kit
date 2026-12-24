@@ -45,7 +45,7 @@ REQUIRED_SEQUENCE = [
     "차단/주의",
     "다음 액션",
     "최신 요청 확인",
-    "$omc-review",
+    "코드 리뷰 요청",
     "첫 미완료 작업 확인",
     "배포 조건 확인",
     "추가 작업 없음",
@@ -85,7 +85,7 @@ REQUIRED_RECOMMENDATION_MARKERS = [
     "## 다음 추천",
     "주추천 1개",
     "최신 요청 확인",
-    "$omc-review",
+    "코드 리뷰 요청",
     "첫 미완료 작업 확인",
     "배포 조건 확인",
     "추가 작업 없음",
@@ -157,7 +157,7 @@ def _validate_status_output(sample: str) -> list[str]:
         "git": r"Git 상태:\s*\S",
         "classification": r"변경 분류:.*staged.*unstaged.*요청 범위.*\.omc 실행 아티팩트.*untracked",
         "warning": r"차단/주의:\s*\S",
-        "next_action": r"다음 액션:.*(?:\$omc-review|최신 요청 확인|첫 미완료 작업 확인|배포 조건 확인|추가 작업 없음|사용자 선택 대기)",
+        "next_action": r"다음 액션:.*(?:코드 리뷰 요청|최신 요청 확인|첫 미완료 작업 확인|배포 조건 확인|추가 작업 없음|사용자 선택 대기)",
     }
     failures = [
         name
@@ -262,7 +262,7 @@ def test_status_skill_prioritizes_current_bottleneck_over_default_pipeline():
         "현재 병목 > 기본 파이프라인",
         "요청 stale 또는 문맥 엇갈림 → 최신 요청 확인",
         "사용자가 상태만 확인 중이거나 다음 단계를 아직 고르지 않음 → 사용자 선택 대기",
-        "요청 범위가 확인되고 품질 확인이 병목이면 → 코드 리뷰 요청 (설치된 경우에만 `$omc-review`)",
+        "요청 범위가 확인되고 품질 확인이 병목이면 → 코드 리뷰 요청",
         "리뷰 통과 + 배포 의도 명시 + ship 차단 없음 → 배포 조건 확인",
     ]:
         assert marker in text
@@ -294,3 +294,8 @@ def test_invalid_status_output_fixture_exposes_weak_status_report():
 def test_status_does_not_use_a_separate_untracked_listing():
     for path in REQUIRED_STATUS_SKILL_PATHS:
         assert "ls-files --others" not in _read(path)
+
+
+def test_status_does_not_route_to_optional_reviewer():
+    for path in REQUIRED_STATUS_SKILL_PATHS:
+        assert "omc-review" not in _read(path)

@@ -339,7 +339,11 @@ def _classify_orchestration(
         )
     )
     explicit_planning_intent = _contains_any(normalized, plan_keywords)
-    explicit_review_intent = _contains_any(normalized, review_keywords) or bool(
+    omc_review_requested = bool(re.search(
+        r"(?<![\w-])omc(?:-review(?![a-z0-9_-])|\s+(?:코드\s*)?리뷰|\s+(?:code\s+)?review\b)",
+        normalized,
+    ))
+    explicit_review_intent = omc_review_requested or _contains_any(normalized, review_keywords) or bool(
         re.search(r"(?<![a-z0-9_-])(?:review|diff|pr)(?![a-z0-9_-])", normalized)
     )
     explicit_critique_intent = _contains_any(normalized, critique_keywords)
@@ -387,7 +391,7 @@ def _classify_orchestration(
     if explicit_review_intent or review_validation_intent:
         return _build_orchestration(
             response_mode="review-first",
-            recommended_skill="$omc-review",
+            recommended_skill="$omc-review" if omc_workflow or omc_review_requested else "",
             primary_role="code_review",
             task_kind_hint="review",
         )

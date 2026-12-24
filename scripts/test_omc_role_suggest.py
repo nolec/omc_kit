@@ -69,7 +69,7 @@ def test_orchestration_hint_routes_review_request():
     hint = mod.suggest_orchestration("이 변경 diff 리뷰해줘")
 
     assert hint["response_mode"] == "review-first"
-    assert hint["recommended_skill"] == "$omc-review"
+    assert hint["recommended_skill"] == ""
     assert hint["primary_role"] == "code_review"
 
 
@@ -192,7 +192,7 @@ def test_orchestration_hint_prioritizes_review_over_status_wording() -> None:
     hint = mod.suggest_orchestration("지금 상태 확인하고 현재 변경 리뷰해줘")
 
     assert hint["response_mode"] == "review-first"
-    assert hint["recommended_skill"] == "$omc-review"
+    assert hint["recommended_skill"] == ""
     assert hint["primary_role"] == "code_review"
     assert hint["task_kind_hint"] == "review"
 
@@ -236,7 +236,7 @@ def test_orchestration_hint_prioritizes_review_over_progress_summary_when_both_p
     hint = mod.suggest_orchestration("지금까지 뭐 했는지 정리하고 현재 변경도 리뷰해줘")
 
     assert hint["response_mode"] == "review-first"
-    assert hint["recommended_skill"] == "$omc-review"
+    assert hint["recommended_skill"] == ""
     assert hint["primary_role"] == "code_review"
     assert hint["task_kind_hint"] == "review"
 
@@ -247,7 +247,7 @@ def test_orchestration_hint_routes_git_change_sanity_check_to_review() -> None:
     hint = mod.suggest_orchestration("현재 git changes 변경 상태 보고 정말 괜찮은 변경인지 체크해줘")
 
     assert hint["response_mode"] == "review-first"
-    assert hint["recommended_skill"] == "$omc-review"
+    assert hint["recommended_skill"] == ""
     assert hint["primary_role"] == "code_review"
     assert hint["task_kind_hint"] == "review"
 
@@ -473,7 +473,7 @@ def test_json_output_includes_orchestration_fields():
     payload = json.loads(result.stdout)
     assert "suggestions" in payload
     assert payload["response_mode"] == "review-first"
-    assert payload["recommended_skill"] == "$omc-review"
+    assert payload["recommended_skill"] == ""
     assert payload["primary_role"] == "code_review"
     assert payload["task_kind_hint"] == "review"
     assert payload["routing_policy"] == "balanced"
@@ -500,7 +500,19 @@ def test_review_hint_stays_consistent_with_quality_first_routing(monkeypatch) ->
         retry_count=0,
     )
 
-    assert hint["recommended_skill"] == "$omc-review"
+    assert hint["recommended_skill"] == ""
     assert hint["task_kind_hint"] == "review"
     assert hint["routing_policy"] == "quality_first"
     assert routing["model_profile"] == "full_default"
+
+
+def test_review_skill_requires_explicit_omc_workflow_or_request():
+    mod = _load_module()
+    for prompt in ("코드 리뷰해줘", "review this PR", "OMC 변경사항 검토해줘"):
+        hint = mod.suggest_orchestration(prompt)
+        assert hint["recommended_skill"] == ""
+        assert hint["response_mode"] == "review-first"
+        assert hint["primary_role"] == "code_review"
+        assert mod.suggest_orchestration(prompt, omc_workflow=True)["recommended_skill"] == "$omc-review"
+    for prompt in ("$omc-review", "OMC 코드 리뷰해줘", "OMC 리뷰 요청", "omc-review로 봐줘"):
+        assert mod.suggest_orchestration(prompt)["recommended_skill"] == "$omc-review"
