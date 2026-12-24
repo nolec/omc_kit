@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -10,10 +11,10 @@ ENV = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0'}
 def git(repo, *args):
     return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, env=ENV)
 
-def invoke(repo, *paths):
+def invoke(repo, *paths, env=ENV):
     args = [sys.executable, '-B', str(CLI), 'scope-check', '--target', str(repo)]
     for p in paths: args.extend(['--expected-path', p])
-    return subprocess.run(args, capture_output=True, text=True, env=ENV)
+    return subprocess.run(args, capture_output=True, text=True, env=env)
 
 def init_repo(repo):
     git(repo, 'init', '-q')
@@ -165,3 +166,67 @@ def test_mismatch_can_also_report_overlap(tmp_path):
     assert result.returncode == 1 and obj['path_comparison'] == 'MISMATCH'
     assert obj['staged_and_unstaged'] == ['a.txt']
     assert 'staged_and_unstaged_content_not_verified' in obj['warnings']
+
+
+def config_env(*pairs):
+    env = {k: v for k, v in ENV.items() if not k.startswith('GIT_CONFIG_')}
+    env['GIT_CONFIG_COUNT'] = str(len(pairs))
+    for i, (key, value) in enumerate(pairs):
+        env[f'GIT_CONFIG_KEY_{i}'] = key
+        env[f'GIT_CONFIG_VALUE_{i}'] = value
+    return env
+
+
+def test_codex_https_config_is_not_forwarded_to_git(tmp_path):
+    init_repo(tmp_path)
+    (tmp_path / 'a.txt').write_text('staged')
+    git(tmp_path, 'add', 'a.txt')
+    (tmp_path / 'a.txt').write_text('later edit')
+    before = (tmp_path / '.git/index').read_bytes()
+    wrapper = tmp_path / 'git'
+    wrapper.write_text(
+        '#!/bin/sh\n'
+        'if env | grep -q "^GIT_CONFIG_"; then exit 99; fi\n'
+        'exec "$REAL_GIT" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    url = 'https://example.invalid/team/repo'
+    env = config_env(
+        (f'credential.{url}.helper', ''),
+        (f'credential.{url}.helper', 'private-test-value'),
+        (f'credential.{url}.useHttpPath', 'true'),
+        (f'http.{url}.proactiveAuth', 'basic'),
+        (f'http.{url}.followRedirects', 'false'),
+    )
+    env.update(REAL_GIT=shutil.which('git'), PATH=str(tmp_path) + os.pathsep + ENV['PATH'])
+    for path, code, expected in [('a.txt', 0, 'MATCH'), ('other.txt', 1, 'MISMATCH')]:
+        result = invoke(tmp_path, path, env=env)
+        assert result.returncode == code
+        obj = json.loads(result.stdout)
+        assert obj['path_comparison'] == expected
+        assert obj['staged_and_unstaged'] == ['a.txt']
+        assert obj['content_verified'] is False
+        assert 'private-test-value' not in result.stdout + result.stderr
+    assert (tmp_path / '.git/index').read_bytes() == before
+    assert invoke(tmp_path, 'a.txt', env=config_env()).returncode == 0
+
+
+def test_mixed_unsafe_or_malformed_config_stays_unknown(tmp_path):
+    init_repo(tmp_path)
+    safe = ('credential.https://example.invalid.helper', 'private-test-value')
+    missing = config_env(safe)
+    del missing['GIT_CONFIG_VALUE_0']
+    cases = [config_env(safe, (key, str(tmp_path / 'other'))) for key in (
+        'core.worktree', 'core.fsmonitor', 'include.path', 'safe.directory', 'custom.unknown',
+    )]
+    cases.extend([missing, dict(config_env(safe), GIT_CONFIG_COUNT='invalid'),
+                  dict(config_env(safe), GIT_CONFIG_COUNT='2')])
+    for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+                 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+                 'GIT_NAMESPACE', 'GIT_CONFIG_PARAMETERS'):
+        cases.append({**config_env(safe), name: str(tmp_path / 'other')})
+    for env in cases:
+        result = invoke(tmp_path, 'a.txt', env=env)
+        assert result.returncode == 2
+        assert json.loads(result.stdout)['reason'] == 'git_environment_override'
+        assert 'private-test-value' not in result.stdout + result.stderr
