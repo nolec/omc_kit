@@ -4,7 +4,7 @@ test_install_whitelist.py — install.py 화이트리스트 전환 검증
 
 - T1: test_*.py / conftest.py 가 타겟에 배포되지 않음
 - T2: 기대 배포 파일 전수 존재 확인 (회귀 방지)
-- T3: omc_kit 전용 파일(auto_prompt.py, autopilot.py)이 배포되지 않음
+- T3: omc_kit 기본 제외 파일(auto_prompt.py, autopilot.py)이 배포되지 않음
 """
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ _AUTOMATION = {
     "omc_orchestrator.py",
 }
 
-_KIT_ONLY_SCRIPTS = {
+_DEFAULT_EXCLUDED_SCRIPTS = {
     "auto_prompt.py",
     "autopilot.py",
     "safe_trash.py",
@@ -99,10 +99,10 @@ def test_install_copies_expected_scripts(installed_target: Path) -> None:
     assert not missing, f"기대 배포 파일이 누락됨: {missing}"
 
 
-def test_install_excludes_kit_only_files(installed_target: Path) -> None:
+def test_install_excludes_non_default_files(installed_target: Path) -> None:
     copied = _scripts(installed_target)
-    leaked = _KIT_ONLY_SCRIPTS & copied
-    assert not leaked, f"omc_kit 전용 파일이 타겟에 배포됨: {leaked}"
+    leaked = _DEFAULT_EXCLUDED_SCRIPTS & copied
+    assert not leaked, f"기본 제외 파일이 타겟에 배포됨: {leaked}"
 
 
 def test_install_copies_quality_gate_contract(installed_target: Path) -> None:
@@ -120,7 +120,7 @@ def test_install_copies_version_contract_without_project_version_file(
 def test_default_omits_research_scripts_and_receipt_entries(installed_target: Path) -> None:
     from omc_source_hash import NON_DEFAULT_SCRIPTS
 
-    assert len(NON_DEFAULT_SCRIPTS) == 56
+    assert len(NON_DEFAULT_SCRIPTS) == 57
     assert _AUTOMATION | _RESEARCH_EXECUTION <= NON_DEFAULT_SCRIPTS
     assert "omc_scope_check.py" in _scripts(installed_target)
     assert {
@@ -129,8 +129,9 @@ def test_default_omits_research_scripts_and_receipt_entries(installed_target: Pa
         "omc_product_value_preregistration.py",
         "omc_product_value_v4_freeze.py",
     } <= NON_DEFAULT_SCRIPTS
-    source = {p.name for p in _SCRIPTS_DIR.glob("omc*.py")}
+    source = {p.name for p in _SCRIPTS_DIR.glob("omc*.py")} | {"auto_prompt.py"}
     assert NON_DEFAULT_SCRIPTS <= source
+    assert (_SCRIPTS_DIR / "auto_prompt.py").is_file()
     assert _scripts(installed_target) & source == source - NON_DEFAULT_SCRIPTS
     receipt = json.loads((installed_target / ".omc/install-receipt.json").read_text())
     assert not {f"scripts/{name}" for name in NON_DEFAULT_SCRIPTS} & receipt["entries"].keys()

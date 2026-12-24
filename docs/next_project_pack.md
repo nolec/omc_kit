@@ -19,7 +19,7 @@ OMC는 Codex 스킬과 공통 CLI를 설치하고, 설치에 사용한 원본 �
 
 신규 설치의 기본 스킬은 `omc-wip`, `omc-lesson`, `omc-qa` 세 개입니다. 상태 조회와 커밋 범위 확인 등 공통 CLI는 기본 설치에 포함됩니다.
 
-- `--with-omc-workflow`는 OMC 단독 작업에 연결된 스킬 8개를 함께 설치합니다. `omc-office-hours`, `omc-ceo-review`, `omc-plan`, `omc-critique`, `omc-task`, `omc-investigate`, `omc-review`, `omc-retro`가 포함됩니다.
+- `--with-omc-workflow`는 OMC 단독 작업 스킬 8개와 프롬프트 생성기 `scripts/auto_prompt.py`를 설치합니다. 단독 작업 묶음을 포함하는 옵션도 생성기를 설치합니다. `--with-research-tasks`만 지정하면 생성기는 설치되지 않습니다. `omc-office-hours`, `omc-ceo-review`, `omc-plan`, `omc-critique`, `omc-task`, `omc-investigate`, `omc-review`, `omc-retro`가 포함됩니다.
 - `--with-omc-autopilot`은 자동 실행·작업 조율 모듈 9개와 `omc-autopilot` 스킬, OMC 단독 작업 스킬 묶음을 설치합니다.
 - `--with-omc-benchmark`는 제품·기능 벤치마크 스킬을 설치합니다.
 - `--with-omc-dashboard`는 JSON·CSV 기반 로컬 대시보드 스킬을 설치합니다.

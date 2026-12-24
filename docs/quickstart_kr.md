@@ -27,7 +27,7 @@ OMC는 Codex Agent Skills와 공통 CLI를 지원합니다. Claude Code·Gemini 
 
 ## OMC 단독 운영 예시
 
-OMC만으로 작업할 때는 Codex에서 필요한 스킬을 직접 호출하거나 아래처럼 공통 CLI에서 요청을 시작할 수 있습니다.
+원본 키트에서 `python3 scripts/install.py --target /path/to/project --with-omc-workflow`를 실행한 뒤 대상 프로젝트에서 다음 명령을 사용합니다.
 
 1. **요청 시작** — 역할 추천 + 컨펌
 
@@ -37,7 +37,7 @@ python3 scripts/omc.py "기능 구현 요청"
 
 2. **역할 확인**
    - `추천 역할: ...`가 뜨면 `Enter`로 확정 또는 `+추가,-삭제` / `a,b,c`로 수정
-   - 컨펌 전에는 파일 수정/명령 실행 없음
+   - 프롬프트 생성 과정에서 세션 정보와 출력 파일이 저장될 수 있습니다.
 
 3. **상태 확인**
 
@@ -60,10 +60,7 @@ python3 scripts/omc_lesson.py add -i
 python3 scripts/omc.py "로그인 기능 구현해줘"
 ```
 
-내부 동작:
-- 자동 훅은 실행하지 않습니다. 필요한 컨텍스트·검증 명령만 승인된 작업 공간에서 명시적으로 실행합니다.
-- 역할/모드 자동 선택 → 컨펌 UI
-- 프롬프트 합성 → LLM 실행
+이 명령은 역할과 모드를 선택한 뒤 프롬프트를 생성합니다. 기본 출력은 `/tmp/prompt.md`이며 `--out`으로 경로를 지정할 수 있습니다. 실제 실행기 호출은 `./run omc "작업 요청"` 또는 `./run omc-chat`을 사용합니다.
 
 ---
 
@@ -150,7 +147,8 @@ python scripts/omc.py version --target .
 Gemini CLI가 별도로 설치된 환경에서 공통 CLI를 통해 실행기를 직접 지정하는 예시입니다. OMC의 Gemini 전용 설치 지원 범위와는 별개입니다.
 
 ```bash
-OMC_EXECUTOR=gemini python3 scripts/omc.py "작업 요청"
+# --with-omc-workflow 설치 후 실행
+./run omc --executor gemini "작업 요청"
 python3 scripts/omc_chat.py --executor gemini "작업 요청"
 ```
 

@@ -85,6 +85,7 @@ def _run_request(
 
     compose = subprocess.run(compose_cmd, cwd=str(project_root), check=False)
     if compose.returncode != 0:
+        prompt_path.unlink(missing_ok=True)
         return int(compose.returncode)
 
     execute = subprocess.run(
@@ -174,6 +175,8 @@ def main() -> int:
     ap.add_argument("--no-confirm", action="store_true", help="Skip interactive role confirmation.")
     ap.add_argument("--top", type=int, default=None, help="Limit auto-selected role count for faster prompts.")
     args = ap.parse_args()
+    if not (_scripts_dir() / "auto_prompt.py").is_file():
+        ap.error("OMC 채팅에는 --with-omc-workflow 설치가 필요합니다.")
 
     project_root = omc_utils.project_root(args.target)
     request = " ".join(args.request).strip()

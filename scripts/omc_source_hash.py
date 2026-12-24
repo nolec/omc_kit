@@ -47,6 +47,7 @@ AUTOMATION_SCRIPTS = frozenset({
     "omc_scope.py",
 })
 NON_DEFAULT_SCRIPTS = RESEARCH_TASK_SCRIPTS | AUTOMATION_SCRIPTS | frozenset({
+    "auto_prompt.py",
     "omc_absolute_acceptability_pilot.py",
     "omc_ad_integration_runner.py",
     "omc_ad_native_supervisor.py",
@@ -137,6 +138,7 @@ DEPLOYED_PROMPTS = {
     "README.md",
     "ROLE_ANALYSIS_ASSISTANT.md",
     "ROLE_CODE_REVIEW_ASSISTANT.md",
+    "ROLE_DIRECTIVE_ASSISTANT.md",
     "ROLE_ORCHESTRATOR.md",
     "ROLE_SEARCH_ASSISTANT.md",
     "ROLE_SENIOR_CODING_ASSISTANT.md",
@@ -164,8 +166,10 @@ def _is_candidate_file(source_kit: Path, path: Path) -> bool:
 
 
 def is_deployed_script_name(
-    name: str, *, research_tasks: bool = False, autopilot: bool = False
+    name: str, *, research_tasks: bool = False, autopilot: bool = False, workflow: bool = False
 ) -> bool:
+    if name == "auto_prompt.py":
+        return workflow or autopilot
     if name in AUTOMATION_SCRIPTS:
         return autopilot or research_tasks
     if name in NON_DEFAULT_SCRIPTS:
@@ -203,7 +207,7 @@ def _iter_installable_source_files(source_kit: Path) -> Iterator[Path]:
     scripts = source_kit / "scripts"
     if scripts.is_dir():
         for path in scripts.iterdir():
-            if is_deployed_script_name(path.name, research_tasks=True) and _is_candidate_file(source_kit, path):
+            if is_deployed_script_name(path.name, research_tasks=True, workflow=True) and _is_candidate_file(source_kit, path):
                 yield path
 
     for parent, names in (("docs", DEPLOYED_DOCUMENTS), ("prompts", DEPLOYED_PROMPTS)):

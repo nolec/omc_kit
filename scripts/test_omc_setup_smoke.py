@@ -113,6 +113,7 @@ def main() -> int:
 
         agents = project_root / "AGENTS.md"
         _seed_custom_agents(agents)
+        original_agents = agents.read_bytes()
 
         setup = _run(
             [sys.executable, "scripts/omc.py", "setup", "--target", str(project_root), "--force"],
@@ -120,13 +121,8 @@ def main() -> int:
         )
         _require_ok(setup, label="setup")
 
-        agents_text = agents.read_text(encoding="utf-8")
-        if "## FE 팀원용 빠른 시작" not in agents_text:
-            raise SystemExit("setup force lost custom AGENTS quick-start section")
-        if agents_text.count("<!-- OMC:BEGIN -->") != 1 or agents_text.count("<!-- OMC:END -->") != 1:
-            raise SystemExit("setup force did not preserve a single managed OMC block")
-        if "old managed block" in agents_text:
-            raise SystemExit("setup force did not refresh the managed OMC block")
+        if agents.read_bytes() != original_agents:
+            raise SystemExit("setup force modified project-owned AGENTS.md")
 
         omc_help = _run([str(project_root / "run"), "omc-help"], cwd=project_root)
         _require_ok(omc_help, label="run omc-help")
@@ -150,14 +146,18 @@ def main() -> int:
         _assert_exists(project_root / ".omc" / "notepad.md")
 
         if args.executor:
-            _assert_exists(project_root / "scripts" / "test_omc_headless_smoke.py")
-            _assert_exists(project_root / "scripts" / "test_omc_chat_headless_smoke.py")
+            workflow = _run(
+                [sys.executable, str(install_script), "--target", str(project_root), "--with-omc-workflow"],
+                cwd=repo_root,
+            )
+            _require_ok(workflow, label="install standalone workflow")
+            _assert_exists(project_root / "scripts" / "auto_prompt.py")
             env = os.environ.copy()
             env["OMC_EXEC_TIMEOUT_SEC"] = str(args.chat_exec_timeout_sec)
             headless = _run(
                 [
                     sys.executable,
-                    "scripts/test_omc_headless_smoke.py",
+                    str(repo_root / "scripts/test_omc_headless_smoke.py"),
                     "--target",
                     str(project_root),
                     "--executor",
@@ -174,7 +174,7 @@ def main() -> int:
             chat = _run(
                 [
                     sys.executable,
-                    "scripts/test_omc_chat_headless_smoke.py",
+                    str(repo_root / "scripts/test_omc_chat_headless_smoke.py"),
                     "--target",
                     str(project_root),
                     "--executor",

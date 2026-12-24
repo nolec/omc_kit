@@ -1435,8 +1435,11 @@ def main() -> int:
 
     project_root = omc_utils.project_root(args.target)
     prompt_path = args.prompt_file.resolve()
-    if not prompt_path.exists():
-        raise FileNotFoundError(prompt_path)
+    if not prompt_path.is_file():
+        ap.error("프롬프트 파일을 찾을 수 없습니다.")
+    raw_prompt = prompt_path.read_text(encoding="utf-8")
+    if not raw_prompt.strip():
+        ap.error("빈 프롬프트로 실행기를 호출할 수 없습니다.")
 
     executor = _detect_executor(args.executor)
     if (args.strict_workspace or args.codex_model) and (executor != 'codex' or args.execution_mode != 'headless'):
@@ -1448,7 +1451,7 @@ def main() -> int:
         # critique/review 에이전트 격리: 환경변수로 전달 (executor별 처리)
         os.environ["OMC_FRESH_CONTEXT"] = "1"
     prompt_text = _adapt_prompt_for_executor(
-        prompt_path.read_text(encoding="utf-8"),
+        raw_prompt,
         executor=executor,
     )
     resolved_routing = resolve_task_routing(

@@ -407,6 +407,7 @@ def test_linked_workflow_skills_are_selected_together(tmp_path, setup, flags, ex
     _install_with_flags(target, *flags, setup=setup)
     skills = target / '.agents/skills'
     assert (target / 'scripts/omc_autopilot.py').exists() == ('omc-autopilot' in extra)
+    assert (target / 'scripts/auto_prompt.py').is_file()
     expected = COMPANION_SKILLS | WORKFLOW_SKILLS | extra
     assert {path.parent.name for path in skills.glob('*/SKILL.md')} == expected
     assert _recommended_skill(target, '코드 리뷰해줘') == '$omc-review'
@@ -844,3 +845,66 @@ def test_wip_queries_without_memo(tmp_path):
                                      '--branch', '--untracked-files=all')
     assert not (target / '.omc/wip/latest.json').exists()
     assert snapshot() == before
+
+
+@pytest.mark.parametrize('setup', [False, True])
+def test_standalone_prompt_modes_and_failure_boundary(tmp_path, setup):
+    project = tmp_path / 'project'
+    subprocess.run(['git', 'init', '-q', str(project)], check=True)
+    _install_with_flags(project, setup=setup)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('OMC_')}
+    env.update(TMPDIR=str(tmp_path), PYTHONDONTWRITEBYTECODE='1')
+
+    def invoke(*args):
+        return subprocess.run(args, cwd=project, env=env, stdin=subprocess.DEVNULL,
+                              text=True, capture_output=True)
+
+    cli = [sys.executable, '-B', 'scripts/omc.py']
+    out = tmp_path / 'prompt.md'
+    modes = [[], ['prompt'], ['team'], ['ulw'], ['ralph'], ['deep-interview'], ['autopilot']]
+    for mode in modes:
+        result = invoke(*cli, *mode, 'smoke input', '--out', str(out))
+        assert result.returncode == 2 and '--with-omc-workflow' in result.stderr
+        assert 'Traceback' not in result.stderr and not out.exists()
+
+    _install_with_flags(project, '--with-omc-workflow', setup=setup)
+    for mode in modes:
+        result = invoke(*cli, *mode, 'smoke input', '--out', str(out), '--no-confirm',
+                        '--roles', 'directive', '--friction-mode', 'strict')
+        assert result.returncode == 0, result.stderr
+        assert 'smoke input' in out.read_text()
+        out.unlink()
+
+    # Older run wrappers may pass an empty temporary file after composition fails.
+    out.write_text('  ')
+    result = invoke(sys.executable, '-B', 'scripts/omc_exec.py', '--prompt-file', str(out))
+    assert result.returncode == 2 and '빈 프롬프트' in result.stderr
+
+    # Only a local marker can run, never an external executor.
+    (project / 'scripts/omc_exec.py').write_text(
+        "from pathlib import Path\nPath('executor-called').touch()\n")
+    for command in ('omc', 'omc-chat'):
+        result = invoke('bash', 'run', command, '--headless', 'test request')
+        assert result.returncode == 0 and (project / 'executor-called').exists(), result.stderr
+        (project / 'executor-called').unlink()
+    (project / 'scripts/auto_prompt.py').write_text('raise SystemExit(7)\n')
+    for command in ('omc', 'omc-chat'):
+        result = invoke('bash', 'run', command, '--headless', 'test request')
+        assert result.returncode == 7 and not (project / 'executor-called').exists()
+    (project / 'scripts/auto_prompt.py').unlink()
+    for command in ('omc', 'omc-chat'):
+        result = invoke('bash', 'run', command, '--headless', 'test request')
+        assert result.returncode == 2 and '--with-omc-workflow' in result.stderr
+        assert not (project / 'executor-called').exists()
+
+
+def test_workflow_preserves_project_prompt_generator(tmp_path):
+    target = tmp_path / "project"
+    local = target / "scripts/auto_prompt.py"
+    local.parent.mkdir(parents=True)
+    local.write_text("# project tool\n")
+    for flags in [(), ("--force",)]:
+        _install_with_flags(target, "--with-omc-workflow", *flags)
+        assert local.read_text() == "# project tool\n"
+        entries = json.loads((target / ".omc/install-receipt.json").read_text())["entries"]
+        assert entries["scripts/auto_prompt.py"]["policy"] == "preserve"

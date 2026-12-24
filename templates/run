@@ -11,6 +11,10 @@ fi
 case "$COMMAND" in
     "omc")
         shift
+        if [ ! -f scripts/auto_prompt.py ]; then
+            echo "OMC 요청 실행에는 --with-omc-workflow 설치가 필요합니다." >&2
+            exit 2
+        fi
         echo "🧭 OMC single entrypoint..."
         $VENV_PYTHON scripts/omc.py hook session_start --target .
         TMP_PROMPT_BASE=$(mktemp /tmp/omc-prompt.XXXXXX)
@@ -68,8 +72,13 @@ case "$COMMAND" in
                 $VENV_PYTHON scripts/omc.py "${@}" --friction-mode "$FRICTION_MODE" --out "$TMP_PROMPT" --confirm-style compact --quiet-write --context-mode lean
             fi
         fi
+        compose_status=$?
+        if [ "$compose_status" -ne 0 ]; then
+            exit "$compose_status"
+        fi
         if ! $VENV_PYTHON scripts/omc_exec.py --target . --prompt-file "$TMP_PROMPT" --executor "$EXECUTOR" --execution-mode "$EXECUTION_MODE"; then
             KEEP_PROMPT=1
+            exit 1
         fi
         ;;
     "omc-chat")

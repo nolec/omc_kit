@@ -185,7 +185,7 @@ def _is_bounded_previous_managed_path(relative_path: str) -> bool:
     if path.name == ".DS_Store":
         return False
     if len(parts) == 2 and parts[0] == "scripts":
-        return path.name.startswith("omc_") or path.name in _SCRIPTS_EXTRA
+        return path.name.startswith("omc_") or path.name in _SCRIPTS_EXTRA or path.name == "auto_prompt.py"
     if len(parts) == 2 and parts[0] == "docs":
         return path.name.startswith("omc_") or path.as_posix() in {
             "docs/quickstart_kr.md",
@@ -246,7 +246,8 @@ def _is_bounded_previous_managed_path(relative_path: str) -> bool:
 
 
 def _build_install_manifest(
-    source_kit: Path, target: Path, *, research_tasks: bool = False, autopilot: bool = False
+    source_kit: Path, target: Path, *,
+    research_tasks: bool = False, autopilot: bool = False, workflow: bool = False
 ) -> dict[str, dict[str, str]]:
     """Return managed install paths without scanning unrelated project files."""
     manifest: dict[str, dict[str, str]] = {}
@@ -318,7 +319,7 @@ def _build_install_manifest(
                 "registered_current_install": False,
             }
     for source in sorted((source_kit / "scripts").glob("*.py")):
-        if not is_deployed_script_name(source.name, research_tasks=research_tasks, autopilot=autopilot):
+        if not is_deployed_script_name(source.name, research_tasks=research_tasks, autopilot=autopilot, workflow=workflow):
             continue
         rel = f"scripts/{source.name}"
         if rel in manifest:
@@ -690,7 +691,7 @@ def _copy_deployed_script(
     src: Path, dst: Path, manifest: dict[str, dict[str, str]], *, force: bool
 ) -> None:
     """Refresh an existing script only when the receipt proves ownership and content."""
-    if force:
+    if force and dst.name != "auto_prompt.py":
         _copy(src, dst, force=True)
         return
 
@@ -870,12 +871,14 @@ def _merge_agents_template(dst: Path, omc_block: str) -> None:
     _write_generated_file(dst, merged, force=True)
 
 
-def _deployed_script_names(kit_root: Path, *, research_tasks: bool = False, autopilot: bool = False) -> set[str]:
+def _deployed_script_names(
+    kit_root: Path, *, research_tasks: bool = False, autopilot: bool = False, workflow: bool = False
+) -> set[str]:
     scripts_src = kit_root / "scripts"
     names: set[str] = set()
     if scripts_src.exists():
         for src in sorted(scripts_src.glob("*.py")):
-            if is_deployed_script_name(src.name, research_tasks=research_tasks, autopilot=autopilot):
+            if is_deployed_script_name(src.name, research_tasks=research_tasks, autopilot=autopilot, workflow=workflow):
                 names.add(src.name)
     return names
 
@@ -1123,7 +1126,7 @@ def _main() -> int:
     wip_notice = ap.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
-    ap.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
+    ap.add_argument("--with-omc-workflow", action="store_true", help="Install standalone OMC workflow skills and prompt generation.")
     ap.add_argument("--with-omc-autopilot", action="store_true", help="Install the autopilot skill, workflow and automation scripts.")
     ap.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
     ap.add_argument("--with-omc-cleanup", action="store_true", help="Install the optional read-only omc-cleanup skill.")
@@ -1173,8 +1176,17 @@ def _main() -> int:
     manifest_started = time.perf_counter()
     migrate_tasks = force and migrate_shared_tasks
     research_tasks = args.with_research_tasks or migrate_tasks
-    autopilot = args.with_omc_autopilot
-    install_manifest = _build_install_manifest(source_kit, tgt, research_tasks=research_tasks, autopilot=autopilot)
+    selected_skills = {
+        name for name in OPTIONAL_CODEX_SKILLS - OMC_WORKFLOW_SKILLS
+        if getattr(args, f"with_{name.replace('-', '_')}")
+    }
+    if args.with_pr_create:
+        selected_skills.add("omc-ship")
+    workflow = args.with_omc_workflow or bool(selected_skills & {"omc-autopilot", "omc-ship"})
+    if workflow:
+        selected_skills.update(OMC_WORKFLOW_SKILLS)
+    script_options = dict(research_tasks=research_tasks, autopilot=args.with_omc_autopilot, workflow=workflow)
+    install_manifest = _build_install_manifest(source_kit, tgt, **script_options)
     manifest_finished = time.perf_counter()
     _INSTALL_POLICY_ROOT = tgt
     _INSTALL_POLICY_MANIFEST = install_manifest
@@ -1187,7 +1199,7 @@ def _main() -> int:
         _copy(source_kit / "prompts" / name, tgt / "prompts" / name, force=force)
 
     # Use the same optional script selection for copying and receipt generation.
-    for name in sorted(_deployed_script_names(source_kit, research_tasks=research_tasks, autopilot=autopilot)):
+    for name in sorted(_deployed_script_names(source_kit, **script_options)):
         _copy_deployed_script(
             source_kit / "scripts" / name, tgt / "scripts" / name, install_manifest, force=force
         )
@@ -1305,14 +1317,6 @@ def _main() -> int:
     # ── Codex skills: templates/.agents/skills is the sole source ──
     # Single source of truth: templates/.agents/skills/
     _retain_previous_optional_outputs(tgt, install_manifest)
-    selected_skills = {
-        name for name in OPTIONAL_CODEX_SKILLS - OMC_WORKFLOW_SKILLS
-        if getattr(args, f"with_{name.replace('-', '_')}")
-    }
-    if args.with_pr_create:
-        selected_skills.add("omc-ship")
-    if args.with_omc_workflow or selected_skills & {"omc-autopilot", "omc-ship"}:
-        selected_skills.update(OMC_WORKFLOW_SKILLS)
     agent_skills_src = templates / _CODEX_SKILL_ROOT
     if agent_skills_src.exists():
         for src in agent_skills_src.rglob("*"):

@@ -58,7 +58,7 @@ OMC 원본 체크아웃/
 | `omc_version.py` | 릴리스·원본·설치 무결성 상태 판정 |
 | `omc_utils.py` | 공통 유틸 (project_root) |
 | `install.py` | 다른 프로젝트로 배포 |
-| `auto_prompt.py` | 프롬프트 합성 |
+| `auto_prompt.py` | 단독 작업 프롬프트 합성 (`--with-omc-workflow`) |
 
 ## 실무 규칙
 

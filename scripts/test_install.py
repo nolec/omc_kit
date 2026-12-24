@@ -1662,6 +1662,7 @@ class TestRepositoryGitignore(unittest.TestCase):
                 "ROLE_SEARCH_ASSISTANT.md",
                 "ROLE_ANALYSIS_ASSISTANT.md",
                 "ROLE_CODE_REVIEW_ASSISTANT.md",
+                "ROLE_DIRECTIVE_ASSISTANT.md",
                 "ROLE_SENIOR_CODING_ASSISTANT.md",
             ]:
                 (kit / "prompts" / name).write_text("x\n", encoding="utf-8")

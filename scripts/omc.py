@@ -97,29 +97,22 @@ def _auto_prompt_args(args: argparse.Namespace, *, mode: str) -> list[str]:
 def _quickstart_text() -> str:
     return """# OMC Quickstart KR
 
-1. 현재 프로젝트에서 바로 시작
-   - `./run omc "작업 요청"`
-   - `./run omc --executor gemini "작업 요청"`
+1. 기본 설치 상태 확인
+   python3 scripts/omc.py state status --target .
+   python3 scripts/omc.py doctor --target .
 
-2. 상태 확인
-   - `python scripts/omc.py state status`
+2. 단독 작업 선택 설치 (원본 omc_kit에서 실행)
+   python3 scripts/install.py --target /path/to/project --with-omc-workflow
 
-3. 컨텍스트 압축
-   - `python scripts/omc.py state compact`
+3. 대상 프로젝트에서 프롬프트 생성 (모델 호출 없음)
+   python3 scripts/omc.py "작업 요청" --out prompt.md
 
-4. 새 프로젝트 초기 설치
-   - `python omc_kit/scripts/omc.py setup --target /path/to/project`
+4. 실행기 호출 (별도 CLI 설치 및 인증 필요)
+   ./run omc --executor codex "작업 요청"
+   ./run omc-chat
+   ./run omc --executor gemini "작업 요청"
 
-5. 실행기 선택
-   - 기본은 `OMC_EXECUTOR` 또는 자동 감지(`codex` 우선, 없으면 `gemini`)
-   - 강제 지정: `./run omc --executor codex "작업 요청"`
-   - 강제 지정: `./run omc --executor gemini "작업 요청"`
-
-6. 실행 실패 시
-   - `./run omc`가 `/tmp/omc-prompt.*.md`를 남기고 선택된 실행기 기준 수동 재실행 명령을 출력
-
-7. 훅 커스터마이징
-   - `.omc/hooks.json`
+5. 태스크 파일 실행과 작업 조율은 --with-omc-autopilot 또는 --with-research-tasks로 설치합니다.
 """
 
 
@@ -182,15 +175,18 @@ def direct_commands() -> set[str]:
 
 _ROOT_HELP_EPILOG = """Core workflows:
   setup / doctor / verify-install  Install and verify OMC in a project.
-  $omc-task                       Implement an approved plan through the Agent Skill.
   state status                    Inspect the current OMC session and run state.
-  $omc-review                     Review changes.
+
+Optional standalone workflow (--with-omc-workflow):
+  $omc-task / $omc-review         Implement an approved plan or review changes.
+  prompt / team / ulw / ralph / deep-interview / autopilot  Compose prompts without invoking a model.
 
 Optional deployment validation:
   $omc-ship                       Install with --with-omc-ship and invoke for OMC deployment validation.
 
 Advanced workflows:
-  orchestrate / autopilot / team  Plan or run opt-in orchestration workflows.
+  orchestrate / autopilot / team  For orchestrate and autopilot --task-file, install
+                                  --with-omc-autopilot or --with-research-tasks.
   quickstart                      Print the Korean getting-started guide.
 
 Research commands are hidden from this overview but remain callable directly.
@@ -250,7 +246,7 @@ def main() -> int:
     wip_notice = setup.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
-    setup.add_argument("--with-omc-workflow", action="store_true", help="Install the bundled OMC workflow skills.")
+    setup.add_argument("--with-omc-workflow", action="store_true", help="Install standalone OMC workflow skills and prompt generation.")
     setup.add_argument("--with-omc-autopilot", action="store_true", help="Install the autopilot skill, workflow and automation scripts.")
     setup.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
     setup.add_argument("--with-omc-cleanup", action="store_true", help="Install the optional read-only omc-cleanup skill.")
@@ -1437,6 +1433,8 @@ def main() -> int:
         raise SystemExit("Provide request text as a positional argument or via --request-file")
 
     auto_prompt = kit / "scripts" / "auto_prompt.py"
+    if not auto_prompt.is_file():
+        ap.error("프롬프트 생성에는 원본 omc_kit에서 --with-omc-workflow 옵션으로 설치가 필요합니다.")
     mode = "auto" if args.command == "prompt" else args.command
     return _run_script(auto_prompt, _auto_prompt_args(args, mode=mode))
 

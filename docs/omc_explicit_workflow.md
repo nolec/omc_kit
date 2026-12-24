@@ -252,7 +252,7 @@ $omc-plan → $omc-task → $omc-review → $omc-retro
 
 - 사용자에게 보이는 안내/컨펌/보고는 기본 한글로 작성합니다(사용자가 영어를 명시하면 예외).
 - 프로젝트 전용 오버레이는 `project_prompts/team.local.json`이 있으면 함께 반영합니다.
-- 공통 CLI에서 OMC에 작업을 요청할 때는 `python scripts/omc.py "요청"`을 사용합니다.
+- `--with-omc-workflow` 설치 후 `python3 scripts/omc.py "요청" --out prompt.md`로 프롬프트를 생성합니다. 실행기까지 호출하려면 `./run omc "요청"`을 사용합니다.
 - `.omc/` 상태는 `scripts/omc.py state init|status|compact`로 관리합니다.
 - 기본 정책은 `.omc/policy.json`의 `enforce_confirm=true`이며, `scripts/omc_guard.py`가 최신 미확정 세션을 차단합니다.
 - **자동 실행 비활성**: 세션 시작·도구·Git 자동 훅을 설치하지 않습니다. 상태 조회와 작업 승인을 구분하고 명시적 작업 진입에서만 승인·CONTRACT를 확인합니다. ship/git commit 전 수동 TDD 검증은 유지합니다.

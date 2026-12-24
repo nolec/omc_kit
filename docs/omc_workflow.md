@@ -33,7 +33,7 @@ python scripts/compose_prompt.py --roles search,analysis,senior_coding
 ## 3) OMC 단독 운영의 명시적 요청
 
 ```bash
-# 단일 작업 (역할 추천 + 컨펌)
+# --with-omc-workflow 설치 후 프롬프트 생성 (모델 호출 없음)
 python scripts/omc.py "로그인 기능 구현하고 싶어"
 python scripts/omc.py team "프론트엔드/백엔드/테스트를 같이 나눠서 해줘"
 
@@ -58,8 +58,7 @@ python scripts/compose_prompt.py --profile code_review
 ## 5) 자동 추천(규칙 기반)
 
 ```bash
-roles=$(python scripts/suggest_roles.py --text "버그 원인 분석하고 수정해줘")
-python scripts/compose_prompt.py --roles "$roles" --out /tmp/prompt.md
+python3 scripts/omc_role_suggest.py --text "버그 원인 분석하고 수정해줘"
 ```
 
 ## 6) 운영 팁(권장 루프)
