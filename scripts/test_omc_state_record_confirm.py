@@ -1746,7 +1746,7 @@ def test_core_omc_skill_mirrors_stay_in_sync(installed_omc_target):
         "omc-plan",
         "omc-review",
         "omc-ship",
-        "omc-status",
+        "omc-wip",
         "omc-task",
     ]
 

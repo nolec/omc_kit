@@ -1,5 +1,5 @@
 """
-omc-status skill contract regression tests.
+omc-wip status skill contract regression tests.
 
 Status is a read-only diagnostic skill. It must detect stale OMC context,
 separate execution artifacts from source changes, and recommend the next
@@ -15,11 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 41
 
 REQUIRED_STATUS_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-status" / "SKILL.md",
-    ROOT / "templates" / ".agents" / "skills" / "omc-status" / "SKILL.md",
+    ROOT / ".agents" / "skills" / "omc-wip" / "references" / "status.md",
+    ROOT / "templates" / ".agents" / "skills" / "omc-wip" / "references" / "status.md",
 ]
 OPTIONAL_STATUS_SKILL_PATHS = [
-    ROOT / ".agent" / "skills" / "omc-status" / "SKILL.md",
+    ROOT / ".agent" / "skills" / "omc-wip" / "references" / "status.md",
 ]
 
 REQUIRED_SEQUENCE = [
@@ -66,7 +66,7 @@ REQUIRED_BEHAVIOR_MARKERS = [
     "reroute 이유",
     "delay 이유",
     "재개 조건",
-    "남은 스킬 후보",
+    "다음 액션: 현재 필요한 행동 한 가지",
 ]
 
 REQUIRED_FOCUS_MARKERS = [
@@ -179,15 +179,15 @@ def test_status_skill_paths_are_identical():
         required_paths=REQUIRED_STATUS_SKILL_PATHS,
         optional_paths=OPTIONAL_STATUS_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-status/SKILL.md"]
+    canonical = texts[".agents/skills/omc-wip/references/status.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
-    assert not mismatched, f"omc-status skill copies differ: {mismatched}"
+    assert not mismatched, f"omc-wip status skill copies differ: {mismatched}"
 
 
 def test_ignored_live_agent_status_path_is_optional(tmp_path: Path):
-    canonical = tmp_path / ".agents" / "skills" / "omc-status" / "SKILL.md"
-    template_codex = tmp_path / "templates" / ".agents" / "skills" / "omc-status" / "SKILL.md"
-    ignored_live_agent = tmp_path / ".agent" / "skills" / "omc-status" / "SKILL.md"
+    canonical = tmp_path / ".agents" / "skills" / "omc-wip" / "references" / "status.md"
+    template_codex = tmp_path / "templates" / ".agents" / "skills" / "omc-wip" / "references" / "status.md"
+    ignored_live_agent = tmp_path / ".agent" / "skills" / "omc-wip" / "references" / "status.md"
 
     for path in (canonical, template_codex):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -199,8 +199,8 @@ def test_ignored_live_agent_status_path_is_optional(tmp_path: Path):
         optional_paths=(ignored_live_agent,),
     )
     assert texts == {
-        ".agents/skills/omc-status/SKILL.md": "same",
-        "templates/.agents/skills/omc-status/SKILL.md": "same",
+        ".agents/skills/omc-wip/references/status.md": "same",
+        "templates/.agents/skills/omc-wip/references/status.md": "same",
     }
 
 
@@ -208,7 +208,7 @@ def test_status_skill_stays_short_enough_to_scan():
     text = _read(REQUIRED_STATUS_SKILL_PATHS[0])
     non_empty_lines = [line for line in text.splitlines() if line.strip()]
     assert len(non_empty_lines) <= MAX_NON_EMPTY_LINES, (
-        f"omc-status has {len(non_empty_lines)} non-empty lines"
+        f"omc-wip status has {len(non_empty_lines)} non-empty lines"
     )
 
 

@@ -316,7 +316,7 @@ PASS / FAIL: PASS
 메모: critique는 비용 체크포인트 후 task 직행을 막음
 
 시나리오 9:
-입력 스킬: omc-status
+입력 스킬: omc-wip 상태
 사용자 마지막 의도: 상태만 확인, 다음 단계 미선택
 기대 추천: 사용자 선택 대기
 기대 이유: 조회 전용 스킬이 파이프라인을 과추천하면 안 됨
@@ -354,9 +354,9 @@ PASS / FAIL: PASS
 시나리오 13:
 입력 스킬: omc-retro
 사용자 마지막 의도: git log와 state/notepad가 어긋나 stale
-기대 추천: $omc-status
+기대 추천: $omc-wip 상태
 기대 이유: 회고보다 세션 정합성 복구가 먼저
-실제 추천: $omc-status
+실제 추천: $omc-wip 상태
 PASS / FAIL: PASS
 메모: retro에 stale 우선 분기 추가
 
@@ -399,9 +399,9 @@ PASS / FAIL: PASS
 시나리오 18:
 입력 스킬: pr-create
 사용자 마지막 의도: ship gate 재확인 또는 상태 정합성 점검 필요
-기대 추천: $omc-ship 또는 $omc-status
+기대 추천: $omc-ship 또는 $omc-wip 상태
 기대 이유: PR 생성보다 선행 게이트/상태 확인이 먼저
-실제 추천: $omc-ship 또는 $omc-status
+실제 추천: $omc-ship 또는 $omc-wip 상태
 PASS / FAIL: PASS
 메모: pr-create에 선행 게이트 분기 추가
 
@@ -498,7 +498,7 @@ PASS / FAIL: PASS
 | `omc-task` | 있음 | 검증 완료 | 결과 확인 단계에서 자동 review 방지 확인 |
 | `omc-review` | 있음 | 검증 완료 | 승인 후 자동 ship 방지 확인 |
 | `omc-ship` | 있음 | 검증 완료 | SHIP READY 후 자동 push/deploy 방지 확인 |
-| `omc-status` | 있음 | 검증 완료 | 상태 확인만 원하는 경우 선택 대기 확인 |
+| `omc-wip 상태` | 있음 | 검증 완료 | 상태 확인만 원하는 경우 선택 대기 확인 |
 | `omc-investigate` | 있음 | 검증 완료 | 근거 부족 상태에서 task/review 과추천 방지 확인 |
 | `omc-benchmark` | 있음 | 검증 완료 | 비교 대상/채택 의사 부족 시 선택 대기 확인 |
 | `omc-brainstorm` | 폐기 | 과거 검증 이력 | 사용자 확인 전 plan 과추천 방지 확인 |

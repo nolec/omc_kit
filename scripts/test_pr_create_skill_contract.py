@@ -76,7 +76,7 @@ REQUIRED_RECOMMENDATION_MARKERS = [
     "주추천 1개",
     "사용자 선택 대기",
     "$omc-ship",
-    "$omc-status",
+    "$omc-wip 상태",
 ]
 
 VALID_PR_SAMPLE = """

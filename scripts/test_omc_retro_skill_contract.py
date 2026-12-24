@@ -64,7 +64,7 @@ REQUIRED_BEHAVIOR_MARKERS = [
     "사용자가 같은 질문을 반복",
     "N/A",
     "이유",
-    "$omc-status",
+    "$omc-wip 상태",
     "$omc-plan",
     "$omc-task",
 ]
@@ -72,7 +72,7 @@ REQUIRED_BEHAVIOR_MARKERS = [
 REQUIRED_RECOMMENDATION_MARKERS = [
     "다음 추천",
     "주추천 1개",
-    "$omc-status",
+    "$omc-wip 상태",
     "$omc-lesson",
     "$omc-plan",
     "$omc-task",

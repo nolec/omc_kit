@@ -1,5 +1,5 @@
 """
-omc-reentry skill contract regression tests.
+omc-wip reentry skill contract regression tests.
 
 Reentry is a return-to-project skill. It must restore project context quickly
 without degenerating into status dumping or implementation planning.
@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 44
 
 REQUIRED_REENTRY_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-reentry" / "SKILL.md",
-    ROOT / "templates" / ".agents" / "skills" / "omc-reentry" / "SKILL.md",
+    ROOT / ".agents" / "skills" / "omc-wip" / "references" / "reentry.md",
+    ROOT / "templates" / ".agents" / "skills" / "omc-wip" / "references" / "reentry.md",
 ]
 OPTIONAL_REENTRY_SKILL_PATHS = [
-    ROOT / ".agent" / "skills" / "omc-reentry" / "SKILL.md",
+    ROOT / ".agent" / "skills" / "omc-wip" / "references" / "reentry.md",
 ]
 
 REQUIRED_SEQUENCE = [
@@ -49,13 +49,13 @@ REQUIRED_BEHAVIOR_MARKERS = [
     "정확히 1개",
     "tree dump 금지",
     "README 재요약 금지",
-    "$omc-status",
+    "$omc-wip 상태",
     "구현 범위 확인",
     "자동으로 진행하지는 않습니다.",
 ]
 
 REQUIRED_BOUNDARY_MARKERS = [
-    "omc-status",
+    "omc-wip 상태",
     "현재 세션 상태",
     "프로젝트 복귀 맥락 복원",
     "구현 태스크 분해를 하지 않습니다",
@@ -115,7 +115,7 @@ def _validate_reentry_output(sample: str) -> list[str]:
         "ssot": r"주의할 SSOT/금지 경로:\s*\S",
         "recent": r"최근 작업 흔적:\s*\S",
         "reading_list": r"다음 읽을 파일 3개:.*1\..*2\..*3\.",
-        "next_skill": r"추천 다음 행동:\s*(?:\$omc-status|구현 범위 확인)",
+        "next_skill": r"추천 다음 행동:\s*(?:\$omc-wip 상태|구현 범위 확인)",
     }
     return [
         name
@@ -130,15 +130,15 @@ def test_reentry_skill_paths_are_identical():
         required_paths=REQUIRED_REENTRY_SKILL_PATHS,
         optional_paths=OPTIONAL_REENTRY_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-reentry/SKILL.md"]
+    canonical = texts[".agents/skills/omc-wip/references/reentry.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
-    assert not mismatched, f"omc-reentry skill copies differ: {mismatched}"
+    assert not mismatched, f"omc-wip reentry skill copies differ: {mismatched}"
 
 
 def test_ignored_live_agent_reentry_path_is_optional(tmp_path: Path):
-    canonical = tmp_path / ".agents" / "skills" / "omc-reentry" / "SKILL.md"
-    template_codex = tmp_path / "templates" / ".agents" / "skills" / "omc-reentry" / "SKILL.md"
-    ignored_live_agent = tmp_path / ".agent" / "skills" / "omc-reentry" / "SKILL.md"
+    canonical = tmp_path / ".agents" / "skills" / "omc-wip" / "references" / "reentry.md"
+    template_codex = tmp_path / "templates" / ".agents" / "skills" / "omc-wip" / "references" / "reentry.md"
+    ignored_live_agent = tmp_path / ".agent" / "skills" / "omc-wip" / "references" / "reentry.md"
 
     for path in (canonical, template_codex):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,8 +150,8 @@ def test_ignored_live_agent_reentry_path_is_optional(tmp_path: Path):
         optional_paths=(ignored_live_agent,),
     )
     assert texts == {
-        ".agents/skills/omc-reentry/SKILL.md": "same",
-        "templates/.agents/skills/omc-reentry/SKILL.md": "same",
+        ".agents/skills/omc-wip/references/reentry.md": "same",
+        "templates/.agents/skills/omc-wip/references/reentry.md": "same",
     }
 
 
@@ -159,7 +159,7 @@ def test_reentry_skill_stays_short_enough_to_scan():
     text = _read(REQUIRED_REENTRY_SKILL_PATHS[0])
     non_empty_lines = [line for line in text.splitlines() if line.strip()]
     assert len(non_empty_lines) <= MAX_NON_EMPTY_LINES, (
-        f"omc-reentry has {len(non_empty_lines)} non-empty lines"
+        f"omc-wip reentry has {len(non_empty_lines)} non-empty lines"
     )
 
 

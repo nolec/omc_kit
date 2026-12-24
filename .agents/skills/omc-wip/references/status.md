@@ -1,9 +1,4 @@
----
-name: omc-status
-description: "현재 세션 상태·작업 컨텍스트 출력. 트리거: 지금 상태, 뭐하고 있었어, 현재 작업, 어디까지 했어, 상태 보여줘. confirmed 태스크·pending 항목·다음 액션 요약."
----
-
-# OMC Status
+# $omc-wip 상태
 
 조회 전용 상태판입니다. 현재 상태를 바꾸지 않고 다음 1액션만 정리하는 것이 목적입니다.
 
@@ -16,7 +11,7 @@ description: "현재 세션 상태·작업 컨텍스트 출력. 트리거: 지�
 
 ## Phase 1. 세션 판정
 
-사용자에게 보여줄 것: 세션 요약 / git 요약 / 변경 카테고리 / 차단·주의 / 다음 액션 / 남은 스킬 후보
+사용자에게 보여줄 것: 세션 요약 / git 요약 / 변경 카테고리 / 차단·주의 / 다음 액션
 시스템이 암묵적으로 처리: 현재 사용자 요청 vs latest request / confirmed_request / pending_request 비교, read-only 유지
 조회 전용 안전 항목: read-only / 커밋 대상 아님 / 다음 액션 1개 추천 / 세션 불일치 / stale / 소스/스킬 변경 / .omc 실행 아티팩트 / staged / unstaged / untracked 사실과 사용자 요청 범위 별도 표시; 요청 범위 근거 없으면 미확인, Git 조회 실패는 확인 불가 / 실패한 명령은 `N/A — 이유`
 

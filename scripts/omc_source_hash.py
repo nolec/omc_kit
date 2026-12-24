@@ -92,10 +92,8 @@ OMC_WORKFLOW_SKILLS = frozenset({
     "omc-investigate",
     "omc-office-hours",
     "omc-plan",
-    "omc-reentry",
     "omc-retro",
     "omc-review",
-    "omc-status",
     "omc-task",
 })
 OPTIONAL_CODEX_SKILLS = OMC_WORKFLOW_SKILLS | frozenset({

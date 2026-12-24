@@ -68,4 +68,4 @@ assignee 후보:
 
 ## 다음 추천
 - 주추천 1개: PR 준비 완료지만 사용자 승인 전이거나 결과 확인 단계면 사용자 선택 대기
-- ship gate 미통과 또는 상태 정합성 재확인 필요면 `$omc-ship` 또는 `$omc-status`
+- ship gate 미통과 또는 상태 정합성 재확인 필요면 `$omc-ship` 또는 `$omc-wip 상태`

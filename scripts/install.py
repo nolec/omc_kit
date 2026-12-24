@@ -78,6 +78,7 @@ _LEGACY_SHIP_SCRIPT_HASHES = {
     "scripts/omc_skill_check.py": "57613acfbe7a4c2fd4355ee18527c9fc5573812502569c8259b280f9d1f7e6ed",
 }
 _CODEX_SKILL_ROOT = Path(".agents/skills")
+_WIP_SKILL_ROOT = _CODEX_SKILL_ROOT / "omc-wip"
 _CLEANUP_SKILL_ROOT = _CODEX_SKILL_ROOT / "omc-cleanup"
 _OPTIONAL_CODEX_SKILL_PATHS = {_CODEX_SKILL_ROOT / name for name in OPTIONAL_CODEX_SKILLS}
 _INSTALL_POLICY_ROOT: Path | None = None
@@ -288,7 +289,7 @@ def _build_install_manifest(source_kit: Path, target: Path, *, research_tasks: b
                 continue
             if rel_path.parts[0] in {".claude", ".gemini", ".cursor", ".agent"} or rel in {".cursorignore", "CLAUDE.md", "GEMINI.md"}:
                 continue
-            if rel_path.is_relative_to(_CLEANUP_SKILL_ROOT) and (
+            if (rel_path.is_relative_to(_CLEANUP_SKILL_ROOT) or rel_path.is_relative_to(_WIP_SKILL_ROOT)) and (
                 receipt.get("schema_version") != 3
                 or receipt.get("target") != str(target.resolve())
                 or entry.get("status") != "updated"
@@ -1317,6 +1318,9 @@ def _main() -> int:
             rel = src.relative_to(agent_skills_src)
             relative = _CODEX_SKILL_ROOT / rel
             dst = tgt / relative
+            if relative.is_relative_to(_WIP_SKILL_ROOT):
+                _copy_receipt_verified_guide(src, tgt, relative.as_posix(), install_manifest)
+                continue
             if relative.is_relative_to(_CLEANUP_SKILL_ROOT):
                 if "omc-cleanup" in selected_skills or dst.exists() or dst.is_symlink():
                     _copy_receipt_verified_guide(src, tgt, relative.as_posix(), install_manifest)

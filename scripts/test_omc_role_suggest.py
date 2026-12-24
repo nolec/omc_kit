@@ -182,7 +182,7 @@ def test_orchestration_hint_routes_progress_summary_request_to_status() -> None:
     hint = mod.suggest_orchestration("지금까지 뭐 했는지 정리해줘")
 
     assert hint["response_mode"] == "answer-first"
-    assert hint["recommended_skill"] == "$omc-status"
+    assert hint["recommended_skill"] == "$omc-wip 상태"
     assert hint["primary_role"] == "analysis"
 
 

@@ -348,7 +348,7 @@ def _install_with_flags(target, *flags, setup=False):
 COMPANION_SKILLS = {'omc-wip', 'omc-lesson', 'omc-qa'}
 WORKFLOW_SKILLS = {
     'omc-ceo-review', 'omc-critique', 'omc-investigate', 'omc-office-hours', 'omc-plan',
-    'omc-reentry', 'omc-retro', 'omc-review', 'omc-status', 'omc-task',
+    'omc-retro', 'omc-review', 'omc-task',
 }
 OPTIONAL_WORKFLOW_SKILLS = {
     'omc-autopilot': '--with-omc-autopilot',
@@ -386,6 +386,11 @@ def test_default_install_omits_optional_workflow_skills(tmp_path, setup):
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count('SKILL CHECK: ') == len(COMPANION_SKILLS)
     assert _recommended_skill(target, '코드 리뷰해줘') == ''
+    assert _recommended_skill(target, '어디까지 했어') == '$omc-wip 상태'
+    assert _recommended_skill(target, '이 프로젝트 뭐였지') == '$omc-wip 복귀'
+    for mode in ('status', 'reentry'):
+        assert (skills / 'omc-wip/references' / f'{mode}.md').is_file()
+    assert not (target / '.omc/wip/latest.json').exists()
     assert _recommended_skill(target, '이 변경의 수동 QA 체크리스트 만들어줘') == '$omc-qa'
     assert '설치된 OMC 스킬만 다음 단계로 제안합니다' in (target / 'AGENTS.md').read_text()
 
@@ -488,12 +493,13 @@ def test_reinstall_preserves_optional_workflow_skills(tmp_path, flags):
     (False, ('--force', '--with-omc-cleanup')),
 ])
 @pytest.mark.parametrize('case', ['verified', 'local-edit', 'unowned', 'foreign-receipt'])
-def test_cleanup_reinstall_refreshes_only_verified_files(tmp_path, setup, flags, case):
+@pytest.mark.parametrize('skill_name', ['omc-cleanup', 'omc-wip'])
+def test_cleanup_reinstall_refreshes_only_verified_files(tmp_path, setup, flags, case, skill_name):
     target = tmp_path / 'project'
     subprocess.run(['git', 'init', '-q', str(target)], check=True)
     _install_with_flags(target, '--with-omc-cleanup')
 
-    relative = '.agents/skills/omc-cleanup/SKILL.md'
+    relative = f'.agents/skills/{skill_name}/SKILL.md'
     skill = target / relative
     current = (ROOT / 'templates' / relative).read_bytes()
     old = current + b'\n# Earlier OMC version\n'
@@ -801,3 +807,39 @@ def test_retired_goal_reader_survives_upgrade(tmp_path, options):
     assert result.returncode == 0, result.stderr
     assert reader.read_bytes() == original
     assert json.loads(receipt.read_text())["entries"][rel]["policy"] == "preserve"
+
+
+def test_wip_queries_without_memo(tmp_path):
+    target = tmp_path / 'project'
+
+    def run(*args):
+        return subprocess.run(args, cwd=target, check=True, capture_output=True, text=True,
+                              env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'}).stdout
+
+    target.mkdir()
+    run('git', 'init', '-q')
+    _install_with_flags(target)
+    readme = target / 'README.md'
+    readme.write_text('Project guide\n')
+    run('git', 'add', 'README.md')
+    readme.write_text('Project guide\nRun tests with pytest\n')
+    skills = target / '.agents/skills/omc-wip'
+    guide = (skills / 'SKILL.md').read_text()
+
+    def snapshot():
+        return {p.relative_to(target): p.read_bytes() for p in target.rglob('*') if p.is_file()}
+
+    before = snapshot()
+    for prompt, action, mode in [('어디까지 했어', '상태', 'status'), ('이 프로젝트 뭐였지', '복귀', 'reentry')]:
+        assert _recommended_skill(target, prompt) == f'$omc-wip {action}'
+        assert f'$omc-wip {action}' in guide and f'(references/{mode}.md)' in guide
+        ref = (skills / f'references/{mode}.md').read_text()
+        assert 'state status --target .' in ref and 'omc_context_save.py' not in ref
+        if mode == 'reentry':
+            assert 'README' in ref and 'pytest' in readme.read_text()
+        output = run(sys.executable, '-B', 'scripts/omc.py', 'state', 'status', '--target', '.')
+        assert output.count('README.md') >= 2
+        assert 'AM README.md' in run('git', '-c', 'core.fsmonitor=false', 'status', '--short',
+                                     '--branch', '--untracked-files=all')
+    assert not (target / '.omc/wip/latest.json').exists()
+    assert snapshot() == before

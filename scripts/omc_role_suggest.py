@@ -235,7 +235,7 @@ def suggest_orchestration(
         not omc_workflow and skill in {"$omc-office-hours", "$omc-plan", "$omc-task"}
     ) or (
         skill and (root / ".omc/install-source.json").is_file()
-        and not (root / ".agents/skills" / skill.removeprefix("$") / "SKILL.md").is_file()
+        and not (root / ".agents/skills" / skill.split()[0].removeprefix("$") / "SKILL.md").is_file()
     ):
         hint["response_mode"] = "answer-first"
         hint["recommended_skill"] = ""
@@ -291,7 +291,7 @@ def _classify_orchestration(
     lesson_keywords = ("교훈", "lesson", "배운")
     retro_keywords = ("회고", "retro")
     qa_keywords = ("qa", "검수", "체크리스트")
-    reentry_keywords = ("오랜만", "복귀", "뭐였지", "reentry", "구조 파악")
+    reentry_keywords = ("오랜만", "복귀", "뭐였지", "reentry", "구조 파악", "어디부터 봐야")
     task_keywords = ("구현", "개발", "만들어", "추가", "수정", "커밋", "빌드", "테스트 추가")
     work_breakdown_intent = (
         ("작업" in normalized or "태스크" in normalized)
@@ -435,7 +435,7 @@ def _classify_orchestration(
     ):
         return _build_orchestration(
             response_mode="answer-first",
-            recommended_skill="$omc-status",
+            recommended_skill="$omc-wip 상태",
             primary_role="analysis",
             task_kind_hint="task",
         )
@@ -470,7 +470,7 @@ def _classify_orchestration(
     if _contains_any(normalized, status_keywords):
         return _build_orchestration(
             response_mode="answer-first",
-            recommended_skill="$omc-status",
+            recommended_skill="$omc-wip 상태",
             primary_role="analysis",
             task_kind_hint="task",
         )
@@ -498,7 +498,7 @@ def _classify_orchestration(
     if _contains_any(normalized, reentry_keywords):
         return _build_orchestration(
             response_mode="answer-first",
-            recommended_skill="$omc-reentry",
+            recommended_skill="$omc-wip 복귀",
             primary_role="analysis",
             task_kind_hint="plan",
         )
