@@ -13,8 +13,8 @@ def test_codex_review_documents_single_primary_recommendation() -> None:
 
 
 def test_retained_skills_do_not_send_users_to_removed_skills() -> None:
-    retained = {"qa", "lesson", "wip", "cleanup", "status", "review", "reentry"}
-    removed = {"plan", "task", "ship", "retro", "office-hours", "investigate",
+    retained = {"qa", "lesson", "wip", "cleanup"}
+    removed = {"status", "reentry", "review", "plan", "task", "ship", "retro", "office-hours", "investigate",
                "autopilot", "critique", "ceo-review", "benchmark", "dashboard"}
     for skill in retained:
         relative = Path(".agents/skills") / f"omc-{skill}" / "SKILL.md"

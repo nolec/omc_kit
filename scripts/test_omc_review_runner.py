@@ -25,6 +25,7 @@ def _contract_output(verdict: str, evidence: str, findings: list[dict[str, objec
 def test_omc_review_skill_empty_result_sections_are_parser_safe():
     skill = (
         Path(__file__).resolve().parents[1]
+        / "templates"
         / ".agents"
         / "skills"
         / "omc-review"
@@ -789,6 +790,7 @@ def test_normalize_omc_review_rejects_backticked_evidence_class():
 def test_omc_review_skill_has_a_read_only_evaluation_exception():
     skill = (
         Path(__file__).resolve().parents[1]
+        / "templates"
         / ".agents"
         / "skills"
         / "omc-review"
@@ -799,9 +801,9 @@ def test_omc_review_skill_has_a_read_only_evaluation_exception():
     assert "state/session 명령과 변경 가능한 검증은 실행하지 않는다" in skill
 
 
-def test_omc_review_skill_has_diff_local_p1_detection_patterns():
+def test_omc_review_skill_has_diff_local_p1_detection_patterns(installed_omc_target):
     root = Path(__file__).resolve().parents[1]
-    installed_skill = (root / ".agents" / "skills" / "omc-review" / "SKILL.md").read_text(
+    installed_skill = (installed_omc_target / ".agents" / "skills" / "omc-review" / "SKILL.md").read_text(
         encoding="utf-8"
     )
     template_skill = (root / "templates" / ".agents" / "skills" / "omc-review" / "SKILL.md").read_text(

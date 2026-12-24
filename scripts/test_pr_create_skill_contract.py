@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 90
 
 REQUIRED_PR_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "pr-create" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "pr-create" / "SKILL.md",
 ]
 OPTIONAL_PR_SKILL_PATHS = [
@@ -154,7 +153,7 @@ def test_pr_create_skill_paths_are_identical():
         required_paths=REQUIRED_PR_SKILL_PATHS,
         optional_paths=OPTIONAL_PR_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/pr-create/SKILL.md"]
+    canonical = texts["templates/.agents/skills/pr-create/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"pr-create skill copies differ: {mismatched}"
 

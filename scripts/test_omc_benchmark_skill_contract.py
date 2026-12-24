@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 42
 
 REQUIRED_BENCHMARK_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-benchmark" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-benchmark" / "SKILL.md",
 ]
 OPTIONAL_BENCHMARK_SKILL_PATHS = [
@@ -164,7 +163,7 @@ def test_benchmark_skill_paths_are_identical():
         required_paths=REQUIRED_BENCHMARK_SKILL_PATHS,
         optional_paths=OPTIONAL_BENCHMARK_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-benchmark/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-benchmark/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-benchmark skill copies differ: {mismatched}"
 

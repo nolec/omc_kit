@@ -17,7 +17,6 @@ MAX_SKILL_BYTES = 3700
 MAX_ROUTER_BYTES = 420
 
 REQUIRED_PLAN_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-plan" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-plan" / "SKILL.md",
 ]
 OPTIONAL_PLAN_SKILL_PATHS = [
@@ -25,7 +24,6 @@ OPTIONAL_PLAN_SKILL_PATHS = [
 ]
 
 REQUIRED_PLAN_WORKFLOW_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-plan" / "references" / "workflow.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-plan" / "references" / "workflow.md",
 ]
 OPTIONAL_PLAN_WORKFLOW_PATHS = [
@@ -366,7 +364,7 @@ def test_plan_skill_paths_are_identical():
         required_paths=REQUIRED_PLAN_SKILL_PATHS,
         optional_paths=OPTIONAL_PLAN_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-plan/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-plan/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-plan skill copies differ: {mismatched}"
 
@@ -376,7 +374,7 @@ def test_plan_skill_paths_are_identical():
         optional_paths=OPTIONAL_PLAN_WORKFLOW_PATHS,
     )
     canonical_workflow = workflows[
-        ".agents/skills/omc-plan/references/workflow.md"
+        "templates/.agents/skills/omc-plan/references/workflow.md"
     ]
     mismatched_workflows = [
         name for name, text in workflows.items() if text != canonical_workflow

@@ -133,7 +133,7 @@ class TestSkillTemplateSsot(unittest.TestCase):
                 self.assertIn("명시적", description)
                 for generic_request in generic_requests:
                     self.assertNotIn(generic_request, description)
-                self.assertEqual(installed, (root / path).read_text(encoding="utf-8"))
+                self.assertEqual(installed, (root / "templates" / path).read_text(encoding="utf-8"))
 
     def test_installed_omc_agents_is_lean_and_links_workflow_reference(self):
         root = Path(__file__).resolve().parent.parent

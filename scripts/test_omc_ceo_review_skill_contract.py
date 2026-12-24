@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 42
 
 REQUIRED_CEO_REVIEW_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-ceo-review" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-ceo-review" / "SKILL.md",
 ]
 OPTIONAL_CEO_REVIEW_SKILL_PATHS = [
@@ -152,7 +151,7 @@ def test_ceo_review_skill_paths_are_identical():
         required_paths=REQUIRED_CEO_REVIEW_SKILL_PATHS,
         optional_paths=OPTIONAL_CEO_REVIEW_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-ceo-review/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-ceo-review/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-ceo-review skill copies differ: {mismatched}"
 

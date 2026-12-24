@@ -234,7 +234,10 @@ def suggest_orchestration(
     if (
         not omc_workflow and skill in {"$omc-office-hours", "$omc-plan", "$omc-task"}
     ) or (
-        skill and (root / ".omc/install-source.json").is_file()
+        skill and (
+            (root / ".omc/install-source.json").is_file()
+            or (target is not None and (root / "templates/.agents/skills").is_dir())
+        )
         and not (root / ".agents/skills" / skill.split()[0].removeprefix("$") / "SKILL.md").is_file()
     ):
         hint["response_mode"] = "answer-first"

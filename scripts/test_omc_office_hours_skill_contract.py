@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 39
 
 REQUIRED_OFFICE_HOURS_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-office-hours" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-office-hours" / "SKILL.md",
 ]
 OPTIONAL_OFFICE_HOURS_SKILL_PATHS = [
@@ -131,7 +130,7 @@ def test_office_hours_skill_paths_are_identical():
         required_paths=REQUIRED_OFFICE_HOURS_SKILL_PATHS,
         optional_paths=OPTIONAL_OFFICE_HOURS_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-office-hours/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-office-hours/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-office-hours skill copies differ: {mismatched}"
 

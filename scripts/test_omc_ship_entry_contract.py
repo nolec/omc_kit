@@ -410,8 +410,8 @@ def test_missing_runtime_is_preparation_failure_not_code_failure(subject):
     assert not Path(subject['marker']).exists()
 
 
-def test_ship_templates_share_one_contract():
-    assert read_contract(ROOT / TEMPLATES[0]) == read_contract(ROOT / ".agents/skills/omc-ship/SKILL.md")
+def test_ship_templates_share_one_contract(installed_omc_target):
+    assert read_contract(ROOT / TEMPLATES[0]) == read_contract(installed_omc_target / ".agents/skills/omc-ship/SKILL.md")
 
 
 @pytest.mark.parametrize('defect', ['exit', 'status', 'operation', 'target', 'cleanup', 'evidence', 'deadline', 'raw_hash'])

@@ -14,6 +14,8 @@ Codex에서 Superpowers로 계획·구현·검증을 진행하고, OMC 명령은
 
 ## 현재 지원 범위
 
+이 저장소에서 바로 쓰는 스킬은 작업 인계 `omc-wip`, 교훈 관리 `omc-lesson`, 추가 검증 `omc-qa`, 읽기 전용 정리 점검 `omc-cleanup`입니다. 다른 스킬은 [설치 템플릿](templates/.agents/skills)에 보관하며 [선택 설치](docs/next_project_pack.md#선택-설치)로 사용할 수 있습니다. 다른 프로젝트에서 정리 점검을 쓰려면 `--with-omc-cleanup`을 추가하세요.
+
 기본 설치에는 `omc-wip`, `omc-lesson`, `omc-qa`와 공통 CLI가 포함됩니다. OMC 단독 작업에는 [`--with-omc-workflow`](docs/next_project_pack.md#선택-설치)로 연결된 스킬과 프롬프트 생성기를 함께 설치합니다. 대상 프로젝트에서 `python3 scripts/omc.py "요청" --out prompt.md`는 프롬프트를 생성하고, `./run omc "요청"`은 실행기까지 호출합니다. Claude Code·Gemini CLI·Cursor·Antigravity 전용 설치 지원은 제거했습니다.
 자동 세션·도구·Git 훅은 비활성입니다. 설치·재설치는 세션이나 기존 수동 라이프사이클 명령을 실행하지 않습니다.
 원본 저장소를 조회할 때 OMC 초기화 명령을 자동 실행하지 않습니다. 과거 실험·실패 기록은 현재 지원 상태와 구분해 보존합니다.

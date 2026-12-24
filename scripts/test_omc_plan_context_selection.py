@@ -235,7 +235,7 @@ def _readiness_preregistration(
     protocol = json.loads(
         (FIXTURES / "omc_plan_runtime_protocol.json").read_text()
     )
-    skill_path = Path(".agents/skills/omc-plan/SKILL.md")
+    skill_path = Path("templates/.agents/skills/omc-plan/SKILL.md")
     manifest = {
         "schema_version": 1,
         "status": "preregistered",

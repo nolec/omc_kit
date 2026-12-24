@@ -11,7 +11,6 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_SKILL = ROOT / ".agents" / "skills" / "omc-dashboard" / "SKILL.md"
 TEMPLATE_SKILL = (
     ROOT / "templates" / ".agents" / "skills" / "omc-dashboard" / "SKILL.md"
 )
@@ -250,9 +249,8 @@ def _handoff_errors(
     return errors
 
 
-def test_dashboard_skill_live_and_template_are_identical() -> None:
-    live = _read(LIVE_SKILL)
-    assert live == _read(TEMPLATE_SKILL)
+def test_dashboard_template_metadata() -> None:
+    live = _read(TEMPLATE_SKILL)
     assert live.startswith("---\nname: omc-dashboard\n")
     assert "\ndescription:" in live.split("---", 2)[1]
 
@@ -278,7 +276,7 @@ def test_dashboard_skill_is_installed_on_both_agent_surfaces() -> None:
 
 
 def test_dashboard_skill_has_a_bounded_input_and_mutation_contract() -> None:
-    text = _read(LIVE_SKILL)
+    text = _read(TEMPLATE_SKILL)
 
     for marker in (
         "Codex-only V0",
@@ -302,7 +300,7 @@ def test_dashboard_skill_has_a_bounded_input_and_mutation_contract() -> None:
 
 
 def test_dashboard_skill_requires_semantic_question_evidence() -> None:
-    text = _read(LIVE_SKILL)
+    text = _read(TEMPLATE_SKILL)
 
     for marker in (
         "QUESTION_EVIDENCE_REQUIRED",
@@ -327,7 +325,7 @@ def test_dashboard_skill_requires_semantic_question_evidence() -> None:
 
 
 def test_dashboard_skill_requires_independent_completion_evidence() -> None:
-    text = _read(LIVE_SKILL)
+    text = _read(TEMPLATE_SKILL)
 
     required_evidence = (
         "data_verification",
@@ -347,7 +345,7 @@ def test_dashboard_skill_requires_independent_completion_evidence() -> None:
 
 
 def test_dashboard_skill_binds_completion_to_snapshot_and_executed_evidence() -> None:
-    text = _read(LIVE_SKILL)
+    text = _read(TEMPLATE_SKILL)
 
     for marker in (
         "source_snapshot",
@@ -581,7 +579,7 @@ def test_dashboard_handoff_contract_rejects_unexecuted_or_unbound_claims() -> No
 
 
 def test_dashboard_skill_preserves_fail_closed_states_and_handoff() -> None:
-    text = _read(LIVE_SKILL)
+    text = _read(TEMPLATE_SKILL)
 
     for state in (
         "INPUT_CONTRACT_REQUIRED",

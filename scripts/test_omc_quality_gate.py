@@ -1289,7 +1289,6 @@ def test_optional_missing_executable_keeps_legacy_nonblocking_behavior(
 
 def test_all_llm_ship_surfaces_reference_shared_proposal_contract():
     paths = [
-        ROOT / ".agents/skills/omc-ship/SKILL.md",
         ROOT / "templates/.agents/skills/omc-ship/SKILL.md",
     ]
 
@@ -1331,7 +1330,6 @@ def test_ship_surfaces_explain_portable_environment_preflight():
     ):
         assert phrase in contract
     for path in (
-        ROOT / ".agents/skills/omc-ship/SKILL.md",
         ROOT / "templates/.agents/skills/omc-ship/SKILL.md",
     ):
         surface = path.read_text(encoding="utf-8")

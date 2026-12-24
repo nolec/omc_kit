@@ -1763,7 +1763,7 @@ def test_generated_plan_guidance_pins_review_route_and_render_contract(
     paths = ['.agents/skills/omc-plan/references/workflow.md']
     target = installed_omc_target
     if guidance_source == 'repository':
-        target = ROOT
+        target = ROOT / 'templates'
         paths = ['.agents/skills/omc-plan/references/workflow.md']
     for relative in paths:
         text = (target/relative).read_text()
@@ -2278,7 +2278,7 @@ def test_pipeline_ttl_pending_confirmation_and_legacy_reconfirm_do_not_revive(tm
 @pytest.fixture(params=['repository','installed'])
 def guidance_surface(request,installed_omc_target):
     """Inspect the distributed instruction surface, not model compliance."""
-    return ROOT if request.param=='repository' else installed_omc_target
+    return ROOT / 'templates' if request.param=='repository' else installed_omc_target
 
 
 def _guidance_section(root,skill,heading):

@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 VALIDATOR_PATH = ROOT / "scripts/omc_codex_output_readability.py"
 NATIVE_FIXTURE_PATH = ROOT / "scripts/fixtures/omc_codex_output_readability_native.json"
 SURFACES = {
-    "plan": ROOT / ".agents/skills/omc-plan/references/workflow.md",
-    "task": ROOT / ".agents/skills/omc-task/SKILL.md",
-    "review": ROOT / ".agents/skills/omc-review/SKILL.md",
+    "plan": ROOT / "templates/.agents/skills/omc-plan/references/workflow.md",
+    "task": ROOT / "templates/.agents/skills/omc-task/SKILL.md",
+    "review": ROOT / "templates/.agents/skills/omc-review/SKILL.md",
 }
 
 
@@ -79,13 +79,9 @@ def test_plan_preserves_blocking_decisions_in_compact_output():
 
 
 def test_readability_contract_is_mirrored_to_install_templates(installed_omc_target):
-    mirrors = {
-        "plan": ROOT / "templates/.agents/skills/omc-plan/references/workflow.md",
-        "task": ROOT / "templates/.agents/skills/omc-task/SKILL.md",
-        "review": ROOT / "templates/.agents/skills/omc-review/SKILL.md",
-    }
     for stage, source in SURFACES.items():
-        assert _read(installed_omc_target / source.relative_to(ROOT)) == _read(mirrors[stage]), f"{stage} template drift"
+        installed = installed_omc_target / source.relative_to(ROOT / "templates")
+        assert _read(installed) == _read(source), f"{stage} template drift"
 
 
 SYNTHETIC_CONTRACT_SAMPLES = [

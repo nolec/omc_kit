@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 51
 
 REQUIRED_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-autopilot" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-autopilot" / "SKILL.md",
 ]
 OPTIONAL_SKILL_PATHS = [
@@ -170,7 +169,7 @@ def _validate_autopilot_output(sample: str) -> list[str]:
 
 def test_omc_autopilot_skill_paths_are_identical():
     texts = _collect_skill_texts()
-    canonical = texts[".agents/skills/omc-autopilot/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-autopilot/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-autopilot skill copies differ: {mismatched}"
 

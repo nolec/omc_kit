@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 58
 
 REQUIRED_CRITIQUE_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-critique" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-critique" / "SKILL.md",
 ]
 OPTIONAL_CRITIQUE_SKILL_PATHS = [

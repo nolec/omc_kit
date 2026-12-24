@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 49
 
 REQUIRED_SHIP_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-ship" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-ship" / "SKILL.md",
 ]
 OPTIONAL_SHIP_SKILL_PATHS = [
@@ -133,7 +132,7 @@ def test_ship_skill_paths_are_identical():
         required_paths=REQUIRED_SHIP_SKILL_PATHS,
         optional_paths=OPTIONAL_SHIP_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-ship/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-ship/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-ship skill copies differ: {mismatched}"
 

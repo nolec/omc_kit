@@ -1911,8 +1911,8 @@ def test_live_status_rejects_completion_with_wrong_start_baseline(tmp_path: Path
 
 
 def test_codex_task_and_review_surfaces_drive_live_observation_without_user_copy() -> None:
-    task_skill = Path(".agents/skills/omc-task/SKILL.md").read_text(encoding="utf-8")
-    review_skill = Path(".agents/skills/omc-review/SKILL.md").read_text(encoding="utf-8")
+    task_skill = Path("templates/.agents/skills/omc-task/SKILL.md").read_text(encoding="utf-8")
+    review_skill = Path("templates/.agents/skills/omc-review/SKILL.md").read_text(encoding="utf-8")
     assert "Guard가 `live-start`를 자동 실행" in task_skill
     assert "omc_completion_observation.py live-capture" in task_skill
     assert "자동 start 실패는 제품 작업을 차단하지 않고 failure receipt" in task_skill

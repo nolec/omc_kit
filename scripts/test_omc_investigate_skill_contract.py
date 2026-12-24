@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 41
 
 REQUIRED_INVESTIGATE_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-investigate" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-investigate" / "SKILL.md",
 ]
 OPTIONAL_INVESTIGATE_SKILL_PATHS = [
@@ -157,7 +156,7 @@ def test_investigate_skill_paths_are_identical():
         required_paths=REQUIRED_INVESTIGATE_SKILL_PATHS,
         optional_paths=OPTIONAL_INVESTIGATE_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-investigate/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-investigate/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-investigate skill copies differ: {mismatched}"
 

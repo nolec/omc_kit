@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 57
 
 REQUIRED_REVIEW_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-review" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-review" / "SKILL.md",
 ]
 OPTIONAL_REVIEW_SKILL_PATHS = [
@@ -186,7 +185,7 @@ def test_review_skill_paths_are_identical():
         required_paths=REQUIRED_REVIEW_SKILL_PATHS,
         optional_paths=OPTIONAL_REVIEW_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-review/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-review/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-review skill copies differ: {mismatched}"
 
@@ -407,8 +406,8 @@ def test_review_copies_require_detached_output_contract():
         _workflow_without_output_protocol(_read(path))
 
 
-def test_tracked_antigravity_review_matches_current_template():
-    deployed = ROOT / '.agents/skills/omc-review/SKILL.md'
+def test_installed_review_matches_current_template(installed_omc_target):
+    deployed = installed_omc_target / '.agents/skills/omc-review/SKILL.md'
     template = ROOT / 'templates/.agents/skills/omc-review/SKILL.md'
     assert deployed.read_bytes() == template.read_bytes()
     assert deployed.stat().st_mode & 0o777 == template.stat().st_mode & 0o777
@@ -434,7 +433,6 @@ def test_conditional_review_preparation_and_mission_require_full_reference():
 
 def _decision_call_example():
     texts=[_read(path) for path in REQUIRED_REVIEW_SKILL_PATHS]
-    assert texts[0]==texts[1]
     match=re.search(r'<!-- OMC_DECISION_CALL:BEGIN -->\s*```python\n(.*?)\n```\s*<!-- OMC_DECISION_CALL:END -->',texts[0],re.S)
     assert match,'review must contain the actual capability/render invocation example'
     return match.group(1)

@@ -757,7 +757,7 @@ def test_protocol_v2_replacement_accepts_signed_native_activation_cost():
 
 
 def _activation_cost_evidence_probe():
-    source_skill = Path(".agents/skills/omc-plan/SKILL.md").read_text()
+    source_skill = Path("templates/.agents/skills/omc-plan/SKILL.md").read_text()
     projection_sha256 = runtime._sha256_text(
         runtime.build_router_activation_projection(source_skill)
     )
@@ -849,7 +849,7 @@ def test_activation_cost_evidence_rejects_self_reported_workflow_prompt_hash():
 
 
 def test_activation_cost_evidence_rejects_projection_not_derived_from_source():
-    source_skill = Path(".agents/skills/omc-plan/SKILL.md").read_text()
+    source_skill = Path("templates/.agents/skills/omc-plan/SKILL.md").read_text()
     forged_projection_sha256 = runtime._sha256_text("forged projection")
     probe = {
         "skill_sha256": runtime._sha256_text(source_skill),
@@ -3119,7 +3119,7 @@ def test_instrumented_skill_prioritizes_activation_receipt_without_duplication()
 
 
 def test_instrumented_skill_keeps_activation_receipt_overhead_small():
-    skill = Path(".agents/skills/omc-plan/SKILL.md").read_text(encoding="utf-8")
+    skill = Path("templates/.agents/skills/omc-plan/SKILL.md").read_text(encoding="utf-8")
     instrumented = runtime.instrument_skill(skill, "shortnonce")
 
     assert len(instrumented.encode("utf-8")) - len(skill.encode("utf-8")) <= 64
@@ -3275,7 +3275,7 @@ def test_omc_provider_prompt_preloads_workflow_without_tool_round_trip():
 
 def test_omc_provider_prompt_preserves_regression_test_as_atomic_requirement():
     workflow = Path(
-        ".agents/skills/omc-plan/references/workflow.md"
+        "templates/.agents/skills/omc-plan/references/workflow.md"
     ).read_text(encoding="utf-8")
 
     prompt = runtime.build_provider_prompt(
@@ -3296,9 +3296,9 @@ def test_omc_provider_treatment_prompt_stays_within_input_budget():
     assert len(omc.encode("utf-8")) - len(baseline.encode("utf-8")) <= 160
 
 
-def test_omc_plan_skill_uses_runner_injected_context_in_isolated_runtime():
+def test_omc_plan_skill_uses_runner_injected_context_in_isolated_runtime(installed_omc_target):
     for skill_path in (
-        Path(".agents/skills/omc-plan/SKILL.md"),
+        installed_omc_target / ".agents/skills/omc-plan/SKILL.md",
         Path("templates/.agents/skills/omc-plan/SKILL.md"),
     ):
         skill = skill_path.read_text(encoding="utf-8")
@@ -3309,9 +3309,9 @@ def test_omc_plan_skill_uses_runner_injected_context_in_isolated_runtime():
         assert "schema only" in skill
 
 
-def test_omc_plan_skill_keeps_surface_regression_tests_separate_from_data_tests():
+def test_omc_plan_skill_keeps_surface_regression_tests_separate_from_data_tests(installed_omc_target):
     for skill_path in (
-        Path(".agents/skills/omc-plan/SKILL.md"),
+        installed_omc_target / ".agents/skills/omc-plan/SKILL.md",
         Path("templates/.agents/skills/omc-plan/SKILL.md"),
     ):
         skill = skill_path.read_text(encoding="utf-8")
@@ -3321,7 +3321,7 @@ def test_omc_plan_skill_keeps_surface_regression_tests_separate_from_data_tests(
         assert len(skill.encode("utf-8")) <= 420
 
     for workflow_path in (
-        Path(".agents/skills/omc-plan/references/workflow.md"),
+        installed_omc_target / ".agents/skills/omc-plan/references/workflow.md",
         Path("templates/.agents/skills/omc-plan/references/workflow.md"),
     ):
         workflow = workflow_path.read_text(encoding="utf-8")
@@ -3400,7 +3400,7 @@ def test_activation_probe_materializes_omc_workspace_after_baseline(
 
 
 def test_router_activation_projection_disables_reference_loading():
-    skill_text = Path(".agents/skills/omc-plan/SKILL.md").read_text()
+    skill_text = Path("templates/.agents/skills/omc-plan/SKILL.md").read_text()
 
     projection = runtime.build_router_activation_projection(skill_text)
 
@@ -3466,11 +3466,11 @@ def test_activation_probe_v2_measures_router_and_workflow_costs(
     monkeypatch.setattr(runtime, "execute_provider", fake_execute_provider)
     skill_path = tmp_path / "omc-plan" / "SKILL.md"
     skill_path.parent.mkdir()
-    skill_path.write_text(Path(".agents/skills/omc-plan/SKILL.md").read_text())
+    skill_path.write_text(Path("templates/.agents/skills/omc-plan/SKILL.md").read_text())
     workflow_path = skill_path.parent / "references" / "workflow.md"
     workflow_path.parent.mkdir()
     workflow_path.write_text(
-        Path(".agents/skills/omc-plan/references/workflow.md").read_text()
+        Path("templates/.agents/skills/omc-plan/references/workflow.md").read_text()
     )
 
     report = runtime.run_activation_probe(
@@ -3553,11 +3553,11 @@ def test_activation_probe_preserves_raw_usage_when_budget_check_fails(
     monkeypatch.setattr(runtime, "execute_provider", fake_execute_provider)
     skill_path = tmp_path / "omc-plan" / "SKILL.md"
     skill_path.parent.mkdir()
-    skill_path.write_text(Path(".agents/skills/omc-plan/SKILL.md").read_text())
+    skill_path.write_text(Path("templates/.agents/skills/omc-plan/SKILL.md").read_text())
     workflow_path = skill_path.parent / "references" / "workflow.md"
     workflow_path.parent.mkdir()
     workflow_path.write_text(
-        Path(".agents/skills/omc-plan/references/workflow.md").read_text()
+        Path("templates/.agents/skills/omc-plan/references/workflow.md").read_text()
     )
     artifact_root = tmp_path / "probe"
 
@@ -6565,9 +6565,9 @@ def test_historical_control_hash_is_not_silently_migrated(tmp_path,monkeypatch):
     protocol=_protocol_v2();old='5e23c4c8f68bc5c806bf55721d29c45d087982cd262eb4f3ac15bee60212eae7'
     protocol['activation_cost']['control_skill_sha256']=old
     skill=tmp_path/'omc-plan/SKILL.md';skill.parent.mkdir()
-    skill.write_text(Path('.agents/skills/omc-plan/SKILL.md').read_text())
+    skill.write_text(Path('templates/.agents/skills/omc-plan/SKILL.md').read_text())
     reference=skill.parent/'references/workflow.md';reference.parent.mkdir()
-    reference.write_text(Path('.agents/skills/omc-plan/references/workflow.md').read_text())
+    reference.write_text(Path('templates/.agents/skills/omc-plan/references/workflow.md').read_text())
     calls=[];monkeypatch.setattr(runtime,'execute_provider',lambda **kw:calls.append(kw))
     with pytest.raises(ValueError,match='minimal activation control skill hash mismatch'):
         runtime.run_activation_probe(protocol=protocol,skill_path=skill,codex_binary='codex',model='gpt-test',reasoning_effort='low',output_schema=Path(runtime.__file__).parent/'fixtures/omc_plan_output_schema.json',artifact_root=tmp_path/'probe')

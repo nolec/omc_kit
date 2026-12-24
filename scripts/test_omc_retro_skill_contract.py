@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_NON_EMPTY_LINES = 40
 
 REQUIRED_RETRO_SKILL_PATHS = [
-    ROOT / ".agents" / "skills" / "omc-retro" / "SKILL.md",
     ROOT / "templates" / ".agents" / "skills" / "omc-retro" / "SKILL.md",
 ]
 OPTIONAL_RETRO_SKILL_PATHS = [
@@ -152,7 +151,7 @@ def test_retro_skill_paths_are_identical():
         required_paths=REQUIRED_RETRO_SKILL_PATHS,
         optional_paths=OPTIONAL_RETRO_SKILL_PATHS,
     )
-    canonical = texts[".agents/skills/omc-retro/SKILL.md"]
+    canonical = texts["templates/.agents/skills/omc-retro/SKILL.md"]
     mismatched = [name for name, text in texts.items() if text != canonical]
     assert not mismatched, f"omc-retro skill copies differ: {mismatched}"
 

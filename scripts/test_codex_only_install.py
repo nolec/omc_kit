@@ -358,6 +358,26 @@ OPTIONAL_WORKFLOW_SKILLS = {
 }
 
 
+def test_kit_exposes_only_companions_and_keeps_optional_templates_installable(tmp_path):
+    live = ROOT / '.agents/skills'
+    templates = ROOT / 'templates/.agents/skills'
+    active = COMPANION_SKILLS | {'omc-cleanup'}
+    assert {f.parent.name for f in live.glob('*/SKILL.md')} == active
+    for skill in active:
+        assert (live / skill / 'SKILL.md').read_bytes() == (templates / skill / 'SKILL.md').read_bytes()
+    target = tmp_path / 'full'
+    _install_with_flags(target, '--with-pr-create', *OPTIONAL_WORKFLOW_SKILLS.values())
+    expected = active | WORKFLOW_SKILLS | set(OPTIONAL_WORKFLOW_SKILLS) | {'omc-ship', 'pr-create'}
+    installed = target / '.agents/skills'
+    assert {f.parent.name for f in installed.glob('*/SKILL.md')} == expected
+    for skill in expected:
+        for file in (templates / skill).rglob('*'):
+            if file.is_file():
+                assert (installed / file.relative_to(templates)).read_bytes() == file.read_bytes()
+    assert not _recommended_skill(ROOT, '새 기능 아이디어 정리')
+    assert _recommended_skill(target, '새 기능 아이디어 정리') == '$omc-office-hours'
+
+
 def _recommended_skill(target, text):
     result = subprocess.run(
         [sys.executable, '-B', 'scripts/omc_role_suggest.py', '--target', str(target),

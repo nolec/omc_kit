@@ -41,7 +41,10 @@ def test_all_installed_omc_skills_are_discovered(target):
     result = run(target, '--all')
     assert result.returncode == 0, result.stdout + result.stderr
     expected = {'ceo-review', 'critique', 'investigate', 'lesson', 'office-hours',
-                'plan', 'qa', 'reentry', 'retro', 'review', 'status', 'task', 'wip'}
+                'plan', 'qa', 'retro', 'review', 'task', 'wip'}
+    for retired in ('status', 'reentry'):
+        assert not (target / '.agents/skills' / f'omc-{retired}').exists()
+        assert (target / '.agents/skills/omc-wip/references' / f'{retired}.md').is_file()
     assert {line.removeprefix('SKILL CHECK: omc-') for line in result.stdout.splitlines()
             if line.startswith('SKILL CHECK: ')} == expected
 
