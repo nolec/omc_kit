@@ -1740,38 +1740,24 @@ def test_core_omc_skills_document_use_session_sync_step(installed_omc_target):
 
 
 def test_core_omc_skill_mirrors_stay_in_sync(installed_omc_target):
-    skill_names = [
-        "omc-ceo-review",
-        "omc-office-hours",
-        "omc-plan",
-        "omc-review",
-        "omc-ship",
-        "omc-wip",
-        "omc-task",
-    ]
-
-    for skill_name in skill_names:
-        agent_text = (ROOT / "templates" / ".agents" / "skills" / skill_name / "SKILL.md").read_text(encoding="utf-8")
-        agents_text = (installed_omc_target / ".agents" / "skills" / skill_name / "SKILL.md").read_text(encoding="utf-8")
-        assert agent_text == agents_text, f"{skill_name} mirror files diverged"
+    skills = ("omc-ceo-review", "omc-office-hours", "omc-plan", "omc-review",
+              "omc-ship", "omc-wip", "omc-task")
+    for skill in skills:
+        relative = Path(".agents/skills") / skill
+        template = ROOT / "templates" / relative
+        assert (template / "SKILL.md").is_file()
+        for source in template.rglob("*"):
+            if source.is_file():
+                installed = installed_omc_target / source.relative_to(ROOT / "templates")
+                assert installed.read_bytes() == source.read_bytes(), installed
 
 
-@pytest.mark.parametrize('guidance_source', ['installed', 'repository'])
-def test_generated_plan_guidance_pins_review_route_and_render_contract(
-    installed_omc_target, guidance_source
-):
-    paths = ['.agents/skills/omc-plan/references/workflow.md']
-    target = installed_omc_target
-    if guidance_source == 'repository':
-        target = ROOT / 'templates'
-        paths = ['.agents/skills/omc-plan/references/workflow.md']
-    for relative in paths:
-        text = (target/relative).read_text()
-        for marker in ['HOLD + review_required', 'unresolved,omc-critique,true',
-                       'render_envelope', 'read_record', 'completion_gate', '판정: 보류']:
-            assert marker in text, (relative, marker)
-        source = ROOT/'templates'/relative.replace('.agent/', '.agents/', 1)
-        assert (target/relative).read_bytes() == source.read_bytes()
+def test_generated_plan_guidance_pins_review_route_and_render_contract(guidance_surface):
+    relative = Path(".agents/skills/omc-plan/references/workflow.md")
+    text = (guidance_surface / relative).read_text(encoding="utf-8")
+    for marker in ("HOLD + review_required", "unresolved,omc-critique,true",
+                   "render_envelope", "read_record", "completion_gate", "판정: 보류"):
+        assert marker in text, (relative, marker)
 
 
 def test_omc_guard_sync_require_records_confirmed_session(tmp_path: Path):
@@ -2276,9 +2262,11 @@ def test_pipeline_ttl_pending_confirmation_and_legacy_reconfirm_do_not_revive(tm
 
 
 @pytest.fixture(params=['repository','installed'])
-def guidance_surface(request,installed_omc_target):
+def guidance_surface(request):
     """Inspect the distributed instruction surface, not model compliance."""
-    return ROOT / 'templates' if request.param=='repository' else installed_omc_target
+    if request.param == 'repository':
+        return ROOT / 'templates'
+    return request.getfixturevalue('installed_omc_target')
 
 
 def _guidance_section(root,skill,heading):
@@ -2338,12 +2326,6 @@ def test_guidance_review_next_action_requires_frozen_source(guidance_surface):
     assert '필수 화면 검수 미완료는 출하 준비 완료가 아니다' in section
     assert '설정 승인과 실행 승인을 구분' in section
     assert 'APPROVE/APPROVE WITH NOTES + 배포 준비 명시 + ship_intent_explicit=yes면 `$omc-ship`' not in section
-
-
-def test_guidance_tracked_and_installed_copies_match_source(guidance_surface):
-    for skill in ['omc-task','omc-review']:
-        expected=(ROOT/'templates/.agents/skills'/skill/'SKILL.md').read_bytes()
-        assert (guidance_surface/'.agents/skills'/skill/'SKILL.md').read_bytes()==expected
 
 
 def test_guidance_preserves_existing_task_and_review_contracts():

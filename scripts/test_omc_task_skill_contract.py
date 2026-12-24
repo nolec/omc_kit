@@ -132,18 +132,6 @@ def test_workspace_entry_guidance_is_preserved_in_repository_skills(installed_om
             assert marker in text, (relative, marker)
 
 
-def test_repository_plan_guidance_contract_without_installation():
-    import test_omc_state_record_confirm as state_contract
-    state_contract.test_generated_plan_guidance_pins_review_route_and_render_contract(
-        None, "repository"
-    )
-
-
-def test_repository_task_guidance_contract_without_installation():
-    import test_omc_state_record_confirm as state_contract
-    state_contract.test_guidance_tier_rules_apply_without_unconditional_red(ROOT / "templates")
-
-
 def test_task_skill_preserves_exact_live_capture_command():
     """Compression must retain every required capture argument."""
     expected = (
