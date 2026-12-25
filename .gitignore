@@ -27,6 +27,7 @@ build/
 .omc/pipeline_session.json
 .omc/install-source.json
 .omc/install-receipt.json
+.omc/decisions/
 .omc/notepad.md
 .omc/summary.md
 .omc/project-memory.json

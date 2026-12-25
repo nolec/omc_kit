@@ -12,6 +12,29 @@ Codex에서 Superpowers로 계획·구현·검증을 진행하고, OMC 명령은
 
 전체 사용 흐름은 [Superpowers와 함께 쓰는 Quickstart](docs/omc_quickstart.md)를 참고하세요.
 
+## 장기 결정 조회와 기록
+
+작업을 이어갈 때는 WIP에 진행 상황과 결정 ID를 남깁니다. 반복되는 실수와 예방 방법은 Lesson에 기록합니다. 여러 작업에서 다시 참조할 선택과 이유는 명시적으로 요청받았을 때만 프로젝트의 `.omc/decisions/<id>.json`에 남깁니다. WIP 메모나 AI 추측은 자동으로 장기 결정이 되지 않습니다. 기록은 참고 자료이며 명령 실행이나 승인 근거로 사용하지 않습니다. 비밀 정보나 대화 원문을 넣지 마세요.
+
+아래는 예시입니다. 대상 프로젝트 루트에서 실제 파일과 확인 가능한 출처를 지정하세요. 다른 프로젝트는 `omc_lesson.py` 뒤에 `--target 경로`를 붙입니다.
+
+```bash
+python3 scripts/omc_lesson.py decision search --path src/payment.ts
+python3 scripts/omc_lesson.py decision add card-refresh --title "등록 후 결제수단 재조회" --reason "등록 직후 목록이 갱신되지 않음" --source "PR #42" --path src/payment.ts
+python3 scripts/omc_lesson.py decision search "결제수단" --top 3
+python3 scripts/omc_lesson.py decision show card-refresh
+python3 scripts/omc_lesson.py decision retract card-refresh --reason "SDK 교체"
+```
+
+- ID는 영문 소문자 또는 숫자로 시작하며 소문자, 숫자, `-`, `_`로 최대 64자입니다. 기존 ID는 덮어쓰지 않습니다. 출처는 작성자가 입력한 값이며 CLI가 검증하지 않습니다.
+- `add`의 `--path`는 여러 번 지정할 수 있습니다. 프로젝트 내부 일반 파일의 SHA-256을 저장합니다. 디렉터리와 심볼릭 링크는 지원하지 않습니다.
+- `search`는 정확한 상대 경로로 범위를 좁히고 검색어가 있으면 제목·이유·경로에 BM25를 적용합니다. 일치하지 않으면 `[]`를 반환합니다. 기본 3개, 최대 10개이며 외부 모델 호출과 자동 주입은 없습니다.
+- `current`는 지정 파일 내용이 모두 같다는 뜻입니다. 결정의 타당성, 외부 환경이나 정책은 별도로 확인하세요. 내용 변경은 `stale`, 누락 또는 읽기 실패는 `unverified`로 표시하며 재검토가 필요합니다.
+- 대체하려면 새 ID로 먼저 등록한 뒤 기존 결정의 철회 명령에 `--replacement 새ID`를 추가합니다. 대체 대상은 등록된 다른 활성 결정이며 파일 상태가 `current`여야 합니다. 원본과 철회 기록은 보존하고 검색에서 제외합니다. `show`에서 `retracted` 또는 `superseded`와 사유를 확인할 수 있습니다. 직접 연결된 후속 결정의 상태는 `replacement_status`에 표시합니다. 손상된 철회 기록은 오류로 처리합니다.
+- 검색은 파일 확장자만 일치하는 후보와 경로의 `src`, `apps`, `index` 단어를 제외합니다. 일치한 후보는 current → stale → unverified 순으로, 같은 상태에서는 관련도 순으로 정렬합니다. 검색 결과의 제목과 출처는 각각 최대 100자와 150자입니다. 원문은 `show`로 확인합니다.
+- WIP 저장 시 `python3 scripts/omc_context_save.py save --decision-id card-refresh --remaining "회귀 확인"`처럼 관련 ID를 명시합니다(반복 가능). `restore`는 명시한 ID만 다시 확인하며 참조가 없거나 손상됐으면 해당 ID를 unverified로 표시합니다. 참조를 지정하지 않은 메모에는 별도 조회가 없습니다.
+- Git 프로젝트에 설치·재설치하면 새 결정과 철회 기록은 기본적으로 로컬에 둡니다. 이미 Git에 포함된 파일의 추적은 유지합니다. 팀에서 공유할 때는 원본과 철회 기록의 공개 범위를 함께 확인하세요.
+
 ## 현재 지원 범위
 
 이 저장소에서 바로 쓰는 스킬은 작업 인계 `omc-wip`, 교훈 관리 `omc-lesson`, 추가 검증 `omc-qa`, 읽기 전용 정리 점검 `omc-cleanup`입니다. 다른 스킬은 [설치 템플릿](templates/.agents/skills)에 보관하며 [선택 설치](docs/next_project_pack.md#선택-설치)로 사용할 수 있습니다. 다른 프로젝트에서 정리 점검을 쓰려면 `--with-omc-cleanup`을 추가하세요.

@@ -1,11 +1,13 @@
 ---
 name: omc-lesson
-description: "교훈을 .omc/lessons/에 기록해 BM25 자동 주입에 활용. 트리거: 교훈 기록, 배운 거 저장, 다음에 주의할 것, 교훈 남기자, 실수 기록. 파일 하나 = 교훈 하나."
+description: "교훈을 .omc/lessons/에 기록해 BM25 자동 주입에 활용. 트리거: 장기 결정 조회·기록, 교훈 기록, 배운 거 저장, 다음에 주의할 것, 교훈 남기자, 실수 기록. 파일 하나 = 교훈 하나."
 ---
 
 # OMC Lesson
 
 Compound Engineering 교훈 캡처 스킬입니다. 단순 메모는 `.omc/notepad.md`에 남깁니다.
+
+작업 인계는 WIP, 반복 실수는 교훈에 남깁니다. 버그 조사·변경 중 과거 결정이 필요하고 파일이 특정됐을 때 `python3 scripts/omc_lesson.py decision search --path 파일`로 조회합니다. 단순 질문은 생략합니다. 결정은 참고 자료이며 명시적 요청에만 기록·철회합니다. `show ID`로 출처·범위를 확인하고 stale/unverified는 재검토합니다. 결정 작업은 아래 교훈 절차에서 제외합니다.
 
 ## Phase 0. 중복 검색
 

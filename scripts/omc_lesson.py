@@ -15,6 +15,7 @@ omc_lesson.py — Compound Engineering 교훈 관리
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import stat
@@ -140,7 +141,7 @@ def _snippet(content: str, query_tokens: list[str], max_len: int = 120) -> str:
 # ---------------------------------------------------------------------------
 
 def _retraction(path: Path) -> Path:
-    return path.with_suffix(".md.retracted.json")
+    return path.with_name(path.name + ".retracted.json")
 
 
 def active_lesson_files(root: Path) -> list[Path]:
@@ -171,6 +172,23 @@ def _searchable_lessons(root: Path) -> list[tuple[Path, str]]:
     return docs
 
 
+def _publish_json(path: Path, record: dict) -> None:
+    with tempfile.TemporaryDirectory(prefix=".record-", dir=path.parent) as temporary:
+        staged = Path(temporary) / "record.json"
+        staged.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n",
+                          encoding="utf-8")
+        os.link(staged, path)
+
+
+def _publish_retraction(original: Path, reason: str, replacement: str | None) -> None:
+    if not reason.strip():
+        raise ValueError("철회 이유가 필요합니다.")
+    _publish_json(_retraction(original), {
+        "reason": reason.strip(), "replacement": replacement,
+        "retracted_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+
 def cmd_retract(root: Path, filename: str, reason: str, replacement: str | None) -> int:
     folder = root / _LESSONS_DIR
 
@@ -192,13 +210,7 @@ def cmd_retract(root: Path, filename: str, reason: str, replacement: str | None)
             target = lesson_path(replacement)
             if target == original or os.path.lexists(_retraction(target)):
                 raise ValueError("대체 교훈은 현재 활성 상태인 다른 교훈이어야 합니다.")
-        record = {"reason": reason.strip(), "replacement": replacement,
-                  "retracted_at": datetime.now(timezone.utc).isoformat()}
-        with tempfile.TemporaryDirectory(prefix=".retract-", dir=folder) as temporary:
-            staged = Path(temporary) / "record.json"
-            staged.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n",
-                              encoding="utf-8")
-            os.link(staged, _retraction(original))
+        _publish_retraction(original, reason, replacement)
     except (OSError, ValueError) as error:
         print(f"[LESSON] 철회 실패: {error}", file=sys.stderr)
         return 1
@@ -562,6 +574,204 @@ def recommend_lessons(
     return bool(matches), results
 
 
+# Long-lived decisions are never included in automatic lesson recommendations.
+def _decision_path(folder: Path, key: str) -> Path:
+    if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", key):
+        raise ValueError("결정 ID는 영문 소문자·숫자로 시작하는 64자 이내의 소문자, 숫자, _, - 조합입니다.")
+    return folder / (key + ".json")
+
+
+def _scope_name(name: str) -> str:
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts or not path.parts or ".omc" in path.parts:
+        raise ValueError("프로젝트 내부 코드 파일의 상대 경로가 필요합니다.")
+    return path.as_posix()
+
+
+def _fingerprint(root: Path, name: str) -> str:
+    path = root / _scope_name(name)
+    if path.resolve() != path or not path.is_file():
+        raise ValueError(f"코드 파일을 확인할 수 없습니다: {name}")
+    with path.open("rb") as stream:
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(65536), b""):
+            digest.update(block)
+        return digest.hexdigest()
+
+
+def _decision_record(path: Path) -> dict:
+    record = json.loads(_read_lesson_body(path) or "null")
+    if (not isinstance(record, dict) or record.get("id") != path.stem
+            or not all(isinstance(record.get(k), str) and record[k].strip()
+                       for k in ("title", "source", "reason", "created_at"))
+            or not isinstance(record.get("files"), dict) or not record["files"]):
+        raise ValueError(f"결정 기록 확인 필요: {path.name}")
+    for name, digest in record["files"].items():
+        if (_scope_name(name) != name or not isinstance(digest, str)
+                or not re.fullmatch("[0-9a-f]{64}", digest)):
+            raise ValueError(f"결정 범위 확인 필요: {path.name}")
+    return {k: record[k] for k in ("id", "title", "source", "reason", "created_at", "files")}
+
+
+def _decision_view(root: Path, record: dict, cache: dict | None = None) -> dict:
+    # File digests are shared only within one lookup, never across commands.
+    if cache is None:
+        cache = {}
+    view = dict(record)
+    files = view.pop("files")
+    view["paths"] = list(files)
+    for name in files:
+        if name not in cache:
+            try:
+                cache[name] = _fingerprint(root, name)
+            except (OSError, ValueError, RuntimeError):
+                cache[name] = None
+    if any(cache[name] is None for name in files):
+        view["status"] = "unverified"
+    elif any(cache[name] != digest for name, digest in files.items()):
+        view["status"] = "stale"
+    else:
+        view["status"] = "current"
+    return view
+
+
+def _decision_folder(root: Path) -> Path:
+    folder = root / ".omc/decisions"
+    if folder.resolve() != folder or not root.is_dir():
+        raise ValueError("결정 저장 경로 확인 필요")
+    return folder
+
+
+def _decision_marker(path: Path) -> dict:
+    info = _read_retraction(_retraction(path))
+    if (not info["reason"].strip() or "replacement" not in info
+            or not isinstance(info.get("retracted_at"), str)
+            or datetime.fromisoformat(info["retracted_at"]).tzinfo is None):
+        raise ValueError("철회 기록 확인 필요")
+    key = info["replacement"]
+    if key is not None and _decision_path(path.parent, key) == path:
+        raise ValueError("자기 자신으로 대체할 수 없습니다.")
+    return info
+
+
+def decision_details(root: Path, key: str, cache: dict | None = None) -> dict:
+    path = _decision_path(_decision_folder(root), key)
+    record = _decision_record(path)
+    if not os.path.lexists(_retraction(path)):
+        return _decision_view(root, record, cache)
+    info = _decision_marker(path)
+    replacement = info["replacement"]
+    record["paths"] = list(record.pop("files"))
+    record.update(status="superseded" if replacement else "retracted",
+                  replacement=replacement, retraction_reason=info["reason"])
+    if replacement:
+        # Report only the direct successor, never follow a chain recursively.
+        target = _decision_path(path.parent, replacement)
+        try:
+            successor = _decision_record(target)
+            if os.path.lexists(_retraction(target)):
+                status = "superseded" if _decision_marker(target)["replacement"] else "retracted"
+            else:
+                status = _decision_view(root, successor, cache)["status"]
+        except (ValueError, OSError, RuntimeError):
+            status = "unverified"
+        record["replacement_status"] = status
+    return record
+
+
+def _decision_terms(text: str) -> str:
+    # Strip suffixes only from path-like words. Exact paths use --path.
+    words = re.sub(r"(?:[.][a-zA-Z0-9]+)+(?=\s|$)", "", text)
+    return " ".join(t for t in _tokenize(words) if t not in {"src", "apps", "index"})
+
+
+def _short(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _decision(root: Path, args, invalid_markers: list[str] | None = None) -> dict | list:
+    if args.action == "show":
+        return decision_details(root, args.id)
+    folder = _decision_folder(root)
+    if args.action == "search":
+        if not args.path and not args.query.strip():
+            raise ValueError("검색어나 --path가 필요합니다.")
+        scope = _scope_name(args.path) if args.path else None
+        matches = {}
+        for path in sorted(folder.glob("*.json")):
+            if path.name.endswith(".retracted.json"):
+                continue
+            marker = _retraction(path)
+            if os.path.lexists(marker):
+                try:
+                    _decision_marker(path)
+                except (OSError, ValueError, RuntimeError):
+                    if invalid_markers is None:
+                        raise
+                    invalid_markers.append(marker.name)
+                continue
+            _decision_path(folder, path.stem)
+            record = _decision_record(path)
+            if not scope or scope in record["files"]:
+                matches[path] = record
+        scores = dict.fromkeys(matches, 0.0)
+        if args.query.strip():
+            docs = [(p, " ".join([r["title"], r["reason"], _decision_terms(" ".join(r["files"]))]))
+                    for p, r in matches.items()]
+            scores = {p: score for score, p, _ in _bm25_scores(_decision_terms(args.query), docs)
+                      if score > 0}
+        cache = {}
+        views = {p: _decision_view(root, matches[p], cache) for p in scores}
+        priority = {"current": 0, "stale": 1, "unverified": 2}
+        ranked = sorted(scores, key=lambda p: (priority[views[p]["status"]], -scores[p], p.name))
+        return [dict(id=v["id"], title=_short(v["title"], 100),
+                     source=_short(v["source"], 150), status=v["status"])
+                for v in (views[p] for p in ranked[:args.top])]
+
+    path = _decision_path(folder, args.id)
+    marker = _retraction(path)
+    if args.action == "add":
+        if not all(v.strip() for v in (args.title, args.reason, args.source)):
+            raise ValueError("결정, 이유, 출처가 필요합니다.")
+        if os.path.lexists(marker):
+            raise ValueError("철회한 ID는 재사용할 수 없습니다.")
+        files = {_scope_name(name): _fingerprint(root, name) for name in args.path}
+        record = dict(id=args.id, title=args.title, reason=args.reason, source=args.source,
+                      files=files, created_at=datetime.now(timezone.utc).isoformat())
+        folder.mkdir(parents=True, exist_ok=True)
+        _publish_json(path, record)
+        return {"id": args.id}
+
+    _decision_record(path)
+    if args.replacement is not None:
+        target = _decision_path(folder, args.replacement)
+        if target == path or os.path.lexists(_retraction(target)):
+            raise ValueError("활성 상태인 다른 결정을 지정하세요.")
+        if _decision_view(root, _decision_record(target))["status"] != "current":
+            raise ValueError("대체 결정의 코드 범위를 다시 확인하세요.")
+    _publish_retraction(path, args.reason, args.replacement)
+    return {"id": args.id, "replacement": args.replacement}
+
+
+def _decision_parser(sub) -> None:
+    parser = sub.add_parser("decision", help="장기 결정 기록·조회 (프로젝트 참고 자료)")
+    actions = parser.add_subparsers(dest="action", required=True)
+    add = actions.add_parser("add")
+    add.add_argument("id")
+    for name in ("title", "reason", "source"):
+        add.add_argument("--" + name, required=True)
+    add.add_argument("--path", action="append", required=True, help="관련 코드 파일 (반복 가능)")
+    actions.add_parser("show").add_argument("id")
+    retract = actions.add_parser("retract")
+    retract.add_argument("id")
+    retract.add_argument("--reason", required=True)
+    retract.add_argument("--replacement")
+    search = actions.add_parser("search")
+    search.add_argument("query", nargs="?", default="")
+    search.add_argument("--path")
+    search.add_argument("--top", type=int, choices=range(1, 11), default=3)
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -571,6 +781,7 @@ def main() -> int:
     ap.add_argument("--target", type=Path, default=Path.cwd())
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    _decision_parser(sub)
     p_add = sub.add_parser("add", help="교훈 추가")
     p_add.add_argument("--title", default="", help="교훈 제목")
     p_add.add_argument("--symptom", default="", help="증상")
@@ -604,6 +815,18 @@ def main() -> int:
     args = ap.parse_args()
     root = args.target.resolve()
 
+    if args.cmd == "decision":
+        try:
+            invalid_markers = []
+            print(json.dumps(_decision(root, args, invalid_markers), ensure_ascii=False))
+            if invalid_markers:
+                for name in invalid_markers:
+                    print(f"[DECISION] 조회 불완전 — 철회 기록 확인 필요: {name}", file=sys.stderr)
+                return 1
+            return 0
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"[DECISION] {error}", file=sys.stderr)
+            return 1
     if args.cmd == "add":
         return cmd_add(root, args)
     if args.cmd == "list":

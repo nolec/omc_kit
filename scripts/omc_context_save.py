@@ -119,7 +119,7 @@ def _previous_path(wip: Path) -> Path:
     return wip.with_name(f"{wip.stem}.previous{wip.suffix}")
 
 
-def _read_wip(path: Path) -> tuple[bytes, dict] | None:
+def _read_wip(path: Path, *, restoring: bool = False) -> tuple[bytes, dict] | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -129,18 +129,26 @@ def _read_wip(path: Path) -> tuple[bytes, dict] | None:
             raise OSError(f"regular WIP file expected: {path}")
         raw = file.read()
     try:
-        data = _decode_wip(raw)
+        data = _decode_wip(raw, restoring=restoring)
     except ValueError as error:
         raise ValueError(f"{path}") from error
     return raw, data
 
 
-def _decode_wip(raw: bytes) -> dict[str, str]:
+def _valid_ids(ids: object) -> bool:
+    return isinstance(ids, list) and all(
+        isinstance(key, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", key)
+        for key in ids
+    )
+
+
+def _decode_wip(raw: bytes, *, restoring: bool = False) -> dict:
     data = json.loads(raw.decode("utf-8"))
     fields = ("saved_at", "branch", "commit", "commit_subject",
               "decisions", "remaining", "failed_approaches")
     if (not isinstance(data, dict)
             or any(not isinstance(data.get(key, ""), str) for key in fields)
+            or (not restoring and not _valid_ids(data.get("decision_ids", [])))
             or not data.get("saved_at", "").strip()):
         raise ValueError("invalid WIP fields")
     return data
@@ -203,6 +211,7 @@ def cmd_save(
     decisions: str = "",
     remaining: str = "",
     failed_approaches: str = "",
+    decision_ids: list[str] | None = None,
 ) -> int:
     wip = _wip_path(root)
 
@@ -216,6 +225,11 @@ def cmd_save(
         "remaining": remaining,
         "failed_approaches": failed_approaches,
     }
+    if decision_ids:
+        if not _valid_ids(decision_ids):
+            print("[WIP] 결정 ID 형식 확인 필요", file=sys.stderr)
+            return 1
+        payload["decision_ids"] = list(dict.fromkeys(decision_ids))
     try:
         _save_wip(wip, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
     except ValueError as error:
@@ -239,7 +253,7 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
     wip = _wip_path(root)
     path = _previous_path(wip) if previous else wip
     try:
-        loaded = _read_wip(path)
+        loaded = _read_wip(path, restoring=True)
     except (OSError, ValueError):
         print(f"[WIP] 메모가 손상됐거나 읽을 수 없습니다. {path}", file=sys.stderr)
         if not previous:
@@ -275,6 +289,24 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
 
     if decisions:
         print(f"\n결정 사항:\n  {decisions}")
+    ids = data.get("decision_ids", [])
+    if not isinstance(ids, list):
+        print("참조 결정 목록: unverified")
+    elif ids:
+        cache = {}
+        for index, key in enumerate(ids, 1):
+            if not _valid_ids([key]):
+                print(f"참조 결정 #{index}: unverified")
+                continue
+            try:
+                from omc_lesson import decision_details
+                info = decision_details(root.resolve(), key, cache)
+                status = info["status"]
+                if info.get("replacement"):
+                    status += f" → {info['replacement']} ({info['replacement_status']})"
+            except (ImportError, OSError, ValueError, RuntimeError):
+                status = "unverified"
+            print(f"참조 결정 {key}: {status}")
     if remaining:
         print(f"\n남은 작업 (저장 당시 메모):\n  {remaining}")
     if failed:
@@ -314,6 +346,7 @@ def main() -> None:
 
     p_save = sub.add_parser("save", help="현재 작업 컨텍스트를 저장합니다")
     p_save.add_argument("--decisions", default="", help="완료된 결정 사항")
+    p_save.add_argument("--decision-id", action="append", help="장기 결정 ID (반복 가능)")
     p_save.add_argument("--remaining", default="", help="남은 작업")
     p_save.add_argument("--failed", default="", help="실패한 접근 방법")
 
@@ -328,6 +361,7 @@ def main() -> None:
         raise SystemExit(cmd_save(
             root,
             decisions=args.decisions,
+            decision_ids=args.decision_id,
             remaining=args.remaining,
             failed_approaches=args.failed,
         ))

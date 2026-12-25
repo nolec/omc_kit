@@ -17,7 +17,7 @@ description: "작업 상태 확인(어디까지 했어), 프로젝트 복귀(이
 ## 저장
 
 1. 확인한 완료 작업·결정, 다음에 할 일, 검증에서 실패한 내용만 현재 채팅과 Git에서 정리합니다. Superpowers 계획을 실행하고 있다면 확인한 계획 경로를 완료·결정 항목에 포함합니다. 다음 작업이 정해지지 않았다면 `미정`으로 기록합니다.
-2. 명시적인 저장 요청에 따라, Git 변경이 0건인 경우에도 아래 기존 CLI를 실행합니다. 실패한 검증이 있다면 `--failed`로 추가합니다.
+2. 명시적인 저장 요청에 따라, Git 변경이 0건인 경우에도 아래 기존 CLI를 실행합니다. 실패한 검증이 있다면 `--failed`로 추가합니다. 관련 장기 결정이 확인된 경우에만 `--decision-id ID`를 추가합니다(반복 가능). 복원 시 참조 상태를 확인하고 필요할 때만 `python3 scripts/omc_lesson.py decision show ID`로 근거를 읽습니다.
 
    ```bash
    env -u OMC_PROJECT_ROOT -u OMC_WIP_PATH python3 -B scripts/omc_context_save.py save \

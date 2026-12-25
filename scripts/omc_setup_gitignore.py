@@ -82,6 +82,7 @@ _V2_EXCLUSIVE_PATHS = {
 }
 
 _LOCAL_RUNTIME_PATHS = {
+    ".omc/decisions/",
     ".omc/context.md",
     ".omc/context/",
     ".omc/hooks.json",
@@ -669,7 +670,8 @@ def _run_git(target: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def _tracked_exclusive_paths(target: Path, receipt: dict[str, Any]) -> list[str]:
-    paths = _exclusive_paths(receipt)
+    # Ignore new local decisions without taking ownership of shared records.
+    paths = [p for p in _exclusive_paths(receipt) if not p.startswith(".omc/decisions/")]
     if not paths:
         return []
     result = _run_git(target, ["--literal-pathspecs", "ls-files", "--", *paths])
