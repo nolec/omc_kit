@@ -17,6 +17,29 @@ from omc_lesson import _short
 HASH = re.compile('[a-f0-9]{64}')
 INVALID = ERRORS + (AttributeError, IndexError, ImportError, ArithmeticError)
 ORDER = ('unknown', 'failed', 'blocked', 'unrun', 'passed')
+# Persisted v1 identifier. Reading an ordinary report must not load the visual oracle.
+VISUAL_CHECK_ID = 'browser-visual-controlled'
+_VISUAL_DEFINITION = {'visual_policy', 'visual_manifest_sha256'}
+_VISUAL_ITEM = {'report_file', 'report_sha256'}
+_SESSION_FIELDS = {'visual_result_set', 'validation_commands_policy_sha256'}
+
+
+def _verifier_kind(session, key):
+    definition = session['definitions'][key]
+    item = session['report']['checks'][key]
+    visual = key == VISUAL_CHECK_ID
+    tests = key == 'tests' and 'validation_commands_policy_sha256' in session['basis']
+    # Only reserved fields have placement constraints. Other extensions are allowed.
+    if ((_VISUAL_ITEM | _SESSION_FIELDS | {'validation_receipt'}) & definition.keys()
+            or (_VISUAL_DEFINITION | _SESSION_FIELDS) & item.keys()):
+        return 'unsupported'
+    if not visual and (_VISUAL_DEFINITION & definition.keys() or _VISUAL_ITEM & item.keys()):
+        return 'unsupported'
+    if not tests and 'validation_receipt' in item:
+        return 'unsupported'
+    if visual:
+        return 'stored_pixels'
+    return 'baseline_regression' if tests else None
 
 
 def _labels(definition):
@@ -206,6 +229,7 @@ class PipelineHistory:
 
     def _visual(self, basis, record, definition, item):
         import omc_visual_check as visual
+        require(visual.CHECK_ID == VISUAL_CHECK_ID)
         policy = definition.get('visual_policy')
         snapshot = item['code_snapshot_sha256']
         require(HASH.fullmatch(snapshot))
@@ -266,7 +290,6 @@ class PipelineHistory:
         return dict(judgment_scope='stored_pixels')
 
     def _assess(self, session, key):
-        from omc_visual_check import CHECK_ID
         basis, report = session['basis'], session['report']
         definition = session['definitions'][key]
         item = report['checks'][key]
@@ -281,12 +304,13 @@ class PipelineHistory:
                     **_labels(definition))
         if view['truncated_fields'] or '[redacted]' in view.values():
             view.update(review_required=True, next='review_reference')
+        kind = _verifier_kind(session, key)
         try:
-            if key == 'tests' and 'validation_commands_policy_sha256' in basis:
+            if kind == 'baseline_regression':
                 view.update(self._tests(basis, item))
-            elif key == CHECK_ID:
+            elif kind == 'stored_pixels':
                 view.update(self._visual(basis, report, definition, item))
-            elif 'validation_receipt' in item:
+            elif kind == 'unsupported':
                 view.update(_unknown('unsupported_receipt'))
                 return view
             else:
@@ -319,8 +343,25 @@ class PipelineHistory:
             result['truncated_fields'] = result['truncated_fields'].copy()
         return result
 
+    def validate_view(self, view, sid, key):
+        """Check the selected record and verifier contract using the existing session."""
+        session = self.sessions[sid]
+        status = session['report']['checks'][key]['status']
+        scope = _verifier_kind(session, key)
+        labels = _labels(session['definitions'][key])
+        require(all(view[field] == value for field, value in labels.items()))
+        require(view['source'] == 'pipeline_record' and status == view['reported_result'] == view['result'])
+        require(scope != 'unsupported' and view['judgment_scope'] == scope)
+        require(view['evidence_status'] == ('receipt_verified' if scope else 'reported'))
+        if scope == 'baseline_regression':
+            total, failed = view['test_count'], view['failed_count']
+            require(type(total) is int and total > 0 and type(failed) is int and 0 <= failed <= total)
+        else:
+            require(view['test_count'] is None and view['failed_count'] is None)
+        if view['truncated_fields'] or '[redacted]' in view.values():
+            require(view['review_required'])
+
     def snapshot_inputs(self, sid, key):
-        from omc_visual_check import CHECK_ID
         view = self.show(sid, key)
         if view['status'] == 'absent':
             raise SnapshotUnavailable('보고서 또는 항목 누락')
@@ -329,7 +370,7 @@ class PipelineHistory:
         session = self.session(sid)
         report = session['report']
         record = dict(basis_sha256=report['basis_sha256'], check=report['checks'][key])
-        if key == CHECK_ID and 'visual_result_set' in report:
+        if key == VISUAL_CHECK_ID and 'visual_result_set' in report:
             record['visual_result_set'] = report['visual_result_set']
         return record, dict(revision=session['basis']['revision'], ids=sorted(session['definitions']))
 

@@ -676,3 +676,105 @@ def test_replay_conflict_shared_basis(tmp_path, monkeypatch, capsys, change):
     assert ('검증 참조 1 · 조회 중' in err) == (change != 'unchanged')
     assert '검증 참조 2 ·' not in err and 'private' not in err
     assert len(reads) == 2
+
+
+@pytest.mark.parametrize('source', ['note', 'pipeline'])
+@pytest.mark.parametrize('mutation', ['ref', 'result', 'next', 'scope', 'evidence', 'flag'])
+def test_view_contract_rejects_inconsistent_detail(tmp_path, monkeypatch, source, mutation):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    from test_omc_pipeline_history import fixture, put
+    if source == 'note':
+        ref = save(tmp_path, result='failed')
+    else:
+        path, report = fixture(tmp_path)
+        report['checks']['tests']['status'] = 'failed'
+        put(path, report)
+        ref = 'pipeline:s:tests'
+    s = VerificationSnapshots(tmp_path, _status_read_bytes)
+    row = s.snapshot(ref)
+    assert s.resolve(row)['next'] == 'rerun_scope'
+    view = s._show(ref)
+    if mutation == 'ref':
+        view['ref'] = 'pipeline:s:other'
+    elif mutation == 'result':
+        view.update(result='passed', next='check_environment')
+        if source == 'pipeline':
+            view['reported_result'] = 'passed'
+    elif mutation == 'next':
+        view['next'] = 'check_environment'
+    elif mutation == 'scope':
+        view.pop('files_since_record' if source == 'note' else 'judgment_scope')
+    elif mutation == 'evidence':
+        view['evidence_status'] = 'receipt_verified'
+    else:
+        view['review_required'] = True
+    monkeypatch.setattr(s, '_show', lambda _: view)
+    result = s.resolve_many([row])[0]
+    assert result['next'] == 'review_reference' and 'view' not in result
+
+
+@pytest.mark.parametrize('status', ['failed', 'blocked', 'unrun'])
+def test_view_contract_preserves_review_and_rejects_relaxed_next(tmp_path, monkeypatch, status):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    s = VerificationSnapshots(tmp_path, _status_read_bytes)
+    row = s.snapshot(save(tmp_path, result=status))
+    view = s._show(row['ref'])
+    monkeypatch.setattr(s, '_show', lambda _: view)
+    view.update(next='review_reference', review_required=True)
+    assert s.resolve(row)['view']['next'] == 'review_reference'
+    view.update(next='check_environment', review_required=False)
+    assert 'view' not in s.resolve(row)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('target', 'other'), ('action', '최초 등록'), ('expected', 'other'), ('observed', 'other'),
+    ('environment', 'production'), ('method', 'manual'), ('source', 'user_reported'),
+    ('paths', ['other.js']), ('evidence_ref', 'added.txt'), ('observed_at', '2026-01-01T00:00:00Z'),
+])
+def test_bound_view_note_scope(tmp_path, monkeypatch, field, value):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    (tmp_path/'app.js').write_text('v1')
+    ref = save(tmp_path, environment='mock', paths=['app.js'])
+    s = VerificationSnapshots(tmp_path, _status_read_bytes)
+    row = s.snapshot(ref)
+    view = s._show(ref)
+    if field == 'paths':
+        view[field][:] = value
+        assert s.snapshot(ref) == row
+    else:
+        view[field] = value
+    monkeypatch.setattr(s, '_show', lambda _: view)
+    assert s.resolve_many([row]) == [dict(next='review_reference', reasons=['unavailable'])]
+
+
+@pytest.mark.parametrize('kind', ['proof', 'code', 'missing', 'unreadable'])
+def test_bound_view_stale_comparison(tmp_path, monkeypatch, kind):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    path = tmp_path/'proof'
+    path.write_text('before')
+    ref = save(tmp_path, **({'paths': ['proof']} if kind == 'code' else {'evidence_ref': 'proof'}))
+    initial = VerificationSnapshots(tmp_path, _status_read_bytes)
+    row = initial.snapshot(ref)
+    old = initial._show(ref)
+    if kind == 'missing':
+        path.unlink()
+    else:
+        path.write_text('after')
+    reads = []
+
+    def read(file, root):
+        reads.append(file)
+        if file == path and kind == 'unreadable':
+            raise PermissionError
+        return _status_read_bytes(file, root)
+
+    current = VerificationSnapshots(tmp_path, read)
+    assert current.resolve(row)['next'] == ('rerun_scope' if kind == 'code' else 'review_reference')
+    before = list(reads)
+    monkeypatch.setattr(current, '_show', lambda _: old)
+    assert current.resolve(row) == dict(next='review_reference', reasons=['unavailable'])
+    assert reads == before and reads.count(path) == 1

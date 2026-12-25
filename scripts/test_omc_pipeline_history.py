@@ -140,6 +140,11 @@ def test_real_historical_jest(validation, monkeypatch, visual_input):
     from collections import Counter
     from omc_pipeline_history import PipelineHistory
     from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    snapshots = VerificationSnapshots(root, _status_read_bytes)
+    resolved = snapshots.resolve(snapshots.snapshot(REF))['view']
+    assert resolved['judgment_scope'] == 'baseline_regression'
+    assert resolved['test_count'] == v['test_count'] and resolved['failed_count'] == v['failed_count']
     counts = Counter()
     original = Path.read_bytes
 
@@ -343,10 +348,13 @@ def test_visual_history(tmp_path, dual, defect):
         return
     assert show(tmp_path, ref)['evidence_status'] == 'receipt_verified'
     assert call(tmp_path, 'find', '--session-id', 's')['items'][0]['judgment_scope'] == 'stored_pixels'
+    from omc_verification import VerificationSnapshots
+    from omc_state import _status_read_bytes
+    snapshots = VerificationSnapshots(tmp_path, _status_read_bytes)
+    before = snapshots.snapshot(ref)
+    resolved = snapshots.resolve(before)['view']
+    assert resolved['judgment_scope'] == 'stored_pixels' and resolved['test_count'] is None
     if dual:
-        from omc_verification import VerificationSnapshots
-        from omc_state import _status_read_bytes
-        before = VerificationSnapshots(tmp_path, _status_read_bytes).snapshot(ref)
         artifact = tmp_path / refs[1]['path']
         updated = json.loads(artifact.read_bytes())
         updated['capture_id'] = 'second-run'
@@ -472,3 +480,89 @@ def test_oversized_check_isolated_without_weakening_session_binding(tmp_path):
     del report['checks'][long_ids[0]]
     put(path, report)
     assert show(tmp_path, 'pipeline:s:' + normal, code=1)['result'] == 'unknown'
+
+
+@pytest.mark.parametrize('field', ['visual_policy', 'visual_manifest_sha256',
+                                   'report_file', 'report_sha256', 'validation_receipt'])
+def test_verifier_kind_rejects_misplaced_evidence_only_on_affected_item(tmp_path, field):
+    from omc_verification import VerificationSnapshots, SnapshotUnavailable
+    from omc_state import _status_read_bytes
+    path, report = fixture(tmp_path, ['manual', 'other'])
+    base = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(base.read_bytes())
+    check = basis['checks'][0]
+    item = report['checks']['manual']
+    if field.startswith('visual_'):
+        check[field] = {} if field == 'visual_policy' else 'a'*64
+    else:
+        item[field] = 'missing.json' if field == 'report_file' else 'a'*64
+    item['definition_sha256'] = guard._check_digest(check)
+    report['basis_sha256'] = guard._basis_digest(basis)
+    put(base, basis)
+    put(path, report)
+    out = show(tmp_path, 'pipeline:s:manual', code=1)
+    assert out['result'] == 'unknown' and out['reason'] == 'unsupported_receipt'
+    snapshots = VerificationSnapshots(tmp_path, _status_read_bytes)
+    with pytest.raises(SnapshotUnavailable):
+        snapshots.snapshot('pipeline:s:manual')
+    row = snapshots.snapshot('pipeline:s:other')
+    assert snapshots.resolve(row)['next'] == 'check_environment'
+
+
+def test_verifier_kind_regular_without_visual_module(tmp_path, monkeypatch):
+    import omc_visual_check
+    import omc_pipeline_history as history
+    from omc_verification import VerificationSnapshots
+    from omc_state import _status_read_bytes
+    fixture(tmp_path, ['manual', 'tests'])
+    visual_id = omc_visual_check.CHECK_ID
+    monkeypatch.setitem(sys.modules, 'omc_visual_check', None)
+    snapshots = VerificationSnapshots(tmp_path, _status_read_bytes)
+    for key in ('manual', 'tests'):
+        row = snapshots.snapshot('pipeline:s:' + key)
+        assert snapshots.resolve(row)['view']['evidence_status'] == 'reported'
+    assert history.VISUAL_CHECK_ID == visual_id
+
+
+@pytest.mark.parametrize('field', ['target', 'expected', 'method', 'target_version', 'truncated_fields'])
+def test_bound_view_pipeline_labels(tmp_path, monkeypatch, field):
+    from omc_verification import VerificationSnapshots
+    from omc_state import _status_read_bytes
+    path, report = fixture(tmp_path)
+    base = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(base.read_bytes())
+    definition = basis['checks'][0]
+    definition.update(target='Bearer privatekey', method='a\nb', target_version='v'*125)
+    report['basis_sha256'] = guard._basis_digest(basis)
+    report['checks']['tests']['definition_sha256'] = guard._check_digest(definition)
+    put(base, basis)
+    put(path, report)
+    s = VerificationSnapshots(tmp_path, _status_read_bytes)
+    row = s.snapshot(REF)
+    view = s.resolve(row)['view']
+    assert view['target'] == '[redacted]' and view['truncated_fields'] == ['target_version']
+    view[field] = [] if field == 'truncated_fields' else 'wrong'
+    monkeypatch.setattr(s, '_show', lambda _: view)
+    assert s.resolve(row) == dict(next='review_reference', reasons=['unavailable'])
+
+
+@pytest.mark.parametrize('location,field', [
+    ('item', 'visual_policy'), ('item', 'visual_manifest_sha256'),
+    ('definition', 'report_file'), ('definition', 'report_sha256'),
+    ('definition', 'validation_receipt'), ('item', 'visual_result_set'),
+    ('definition', 'validation_commands_policy_sha256'),
+])
+def test_misplaced_location_isolated(tmp_path, location, field):
+    path, report = fixture(tmp_path, ['manual', 'other'])
+    base = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(base.read_bytes())
+    definition = basis['checks'][0]
+    item = report['checks']['manual']
+    (item if location == 'item' else definition)[field] = 'private'
+    report['checks']['other']['extension_v2'] = 'allowed'
+    item['definition_sha256'] = guard._check_digest(definition)
+    report['basis_sha256'] = guard._basis_digest(basis)
+    put(base, basis)
+    put(path, report)
+    assert show(tmp_path, 'pipeline:s:manual', code=1)['reason'] == 'unsupported_receipt'
+    assert show(tmp_path, 'pipeline:s:other')['result'] == 'passed'

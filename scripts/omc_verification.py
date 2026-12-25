@@ -339,6 +339,8 @@ def details(root, note, view, read, cache):
         action = "check_environment"
     if "limit" in states or evidence == "limit":
         view = dict(view, review_reason=_LIMIT_REASON)
+    if "paths" in data:
+        data = dict(data, paths=list(data["paths"]))
     return dict({**data, **view},
                 review_required=action == "review_reference",
                 snapshot_origin="record_time", files_since_record=files,
@@ -485,6 +487,20 @@ class NoteIndex:
             current = parent
         return self.notes[key], sorted(chain)
 
+    def validate_view(self, view, key):
+        """Compare with the indexed record and already observed file states."""
+        note = self.notes[key]
+        required = set(note["files"])
+        if "evidence_ref" in note["report"]:
+            required.add(note["report"]["evidence_ref"])
+        # A stale injected view must not trigger a fresh read to make it valid.
+        require(required <= self.digests.keys())
+        expected = self._detail_view(key)
+        if view["review_required"]:
+            # A stricter review is permitted, but it cannot change the quoted facts.
+            expected.update(review_required=True, next="review_reference")
+        require(view == expected)
+
     def replay_conflict(self, key):
         if not isinstance(self.read, _SnapshotReader) or not self.read.invalidated:
             return False
@@ -500,6 +516,9 @@ class NoteIndex:
         if key not in self.notes:
             path = self.folder / (key + ".json")
             return {"status": "invalid" if path.is_symlink() or path.exists() else "absent"}
+        return self._detail_view(key)
+
+    def _detail_view(self, key):
         view = self.summary(key)
         if self.replay_conflict(key):
             view.update(review_required=True, review_reason=_REPLAY_REASON)
@@ -718,18 +737,22 @@ class VerificationSnapshots:
             return dict(next="review_reference", reasons=[str(error)])
         except _SOURCE_ERRORS:
             return dict(next="review_reference", reasons=["unavailable"])
-        return self._resolved_view(view)
+        return self._resolved_view(ref, view)
 
-    @staticmethod
-    def _resolved_view(view):
-        if not isinstance(view, dict):
+    def _resolved_view(self, ref, view):
+        try:
+            require(isinstance(view, dict) and view["ref"] == ref and view["status"] == "found")
+            action = view["next"]
+            review = view["review_required"]
+            require(action in ("review_reference", "rerun_scope", "check_environment"))
+            require(type(review) is bool and review == (action == "review_reference"))
+            require(view["result"] in CHOICES["result"])
+            require(action != "check_environment" or view["result"] == "passed")
+            kind, *keys = parse_ref(ref)
+            self._source(kind).validate_view(view, *keys)
+        except _SOURCE_ERRORS:
             return dict(next="review_reference", reasons=["unavailable"])
-        action = view.get("next")
-        if (view.get("status") != "found" or view.get("result") not in CHOICES["result"]
-                or action not in ("review_reference", "rerun_scope", "check_environment")
-                or type(view.get("review_required")) is not bool):
-            return dict(next="review_reference", reasons=["unavailable"])
-        result = dict(next="review_reference" if view["review_required"] else action, view=view)
+        result = dict(next=action, view=view)
         if view.get("review_reason") in (_LIMIT_REASON, _REPLAY_REASON):
             result["reasons"] = [view["review_reason"]]
         return result
@@ -747,7 +770,7 @@ class VerificationSnapshots:
         for index, (row, result) in enumerate(zip(rows, results)):
             ref = row["ref"]
             if "view" in result and ref.startswith("note:") and self.notes.replay_conflict(ref[5:]):
-                results[index] = self._resolved_view(self.notes.show(ref))
+                results[index] = self._resolved_view(ref, self.notes.show(ref))
         return results
 
 

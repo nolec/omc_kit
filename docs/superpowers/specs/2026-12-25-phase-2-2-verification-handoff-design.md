@@ -1,6 +1,6 @@
 # Phase 2.2 설계 — 검증 결과를 WIP로 인계하기
 
-2026-12-25 · 2.2.2.2.2.1.2 계보별 격리와 변경 감지 및 후속 설계 · 기준 c6b3eff9 · [Phase 2.1.3 계약](2026-12-25-verification-continuity-b-design.md)
+2026-12-25 · 2.2.2.2.2.2.1.1 검증 범위 및 근거 상태 대조 · 기준 963b13e5 · [Phase 2.1.3 계약](2026-12-25-verification-continuity-b-design.md)
 
 ## 목표와 선택
 
@@ -202,10 +202,83 @@ note는 기존 정정 판정을 그대로 따른다. 정정된 원본, 충돌, �
 - 여러 행은 `resolve_many`로 대조한다. 단건 `resolve` 반환값은 그 시점의 판정이며 소급 수정하지 않는다. 한 묶음에서는 마지막 행까지 처리한 뒤 이미 일치한 메모 중 영향을 받은 행만 캐시로 다시 판정한다. 저장 경고도 같은 기준으로 입력 순서에 맞춰 출력한다. 첨부 근거의 재확인 실패는 원본 메모 지문을 지우지 않는다. 검증 기록 자체를 확인할 수 없는 경우에만 두 지문을 비운다.
 - 회귀 기준은 정정 본문·연결 파일의 개별 한도 초과와 귀속 불명, 공통 승인 기준 파일의 재조회 시 변경·삭제·접근 실패·동일 내용이다. 다른 계보 보존, 무관한 메모의 판정 유지, 추가 파일 읽기 없는 최종 판정을 함께 확인한다.
 
-**2.2.2.2.2.2 · 하위 의존성 격리 (예정)**
+##### 2.2.2.2.2.2 출처별 판정과 하위 의존성 격리
 
-- PipelineHistory 자체의 지연 import와 별개로 `snapshot_inputs` 및 `_assess`의 omc_visual_check.CHECK_ID, `_tests`의 omc_validation_command, `_visual`의 omc_visual_check 로드를 확인한다. 공통 상수를 읽지 못하면 그 상수가 필요한 Pipeline 항목은 미확인으로 남긴다. 전용 검증기 실패를 일반 reported 통과로 대체하지 않는다. 정상 note와 무관한 검증 항목은 계속 처리한다.
-- 이전 단계의 선택적 import 처리 원칙을 재사용한다. 실제 호출 중 NameError는 감추지 않는다. 모듈 누락·문법 오류·초기화 중 NameError를 각각 주입하고 혼합 출처의 정상 행, 알 수 없는 결과, 기존 판정별 행동을 확인한다.
+**목표와 종료선.** 기존 B안에서 선택한 기록을 다시 읽을 때, 한 검증기의 문제로 다른 기록을 잃거나 근거 수준을 과장하는 일을 막는다. 완료 기준은 `resolve_many`의 행별 행동과 사유다. WIP v1 형식, 지문 입력, CLI 옵션, 설치 목록과 완료 게이트를 유지한다. 실제 restore 연결은 2.2.2.2.2.3, 상충·축약·최종 출력은 2.2.2.2.3에서 맡는다.
+
+**현재 확인한 두 경계.** 963b13e5에서 임시 프로젝트의 note와 일반 Pipeline 항목을 함께 대조했다. omc_validation_command가 없으면 둘 다 조회됐지만 omc_visual_check가 없으면 일반 항목도 미확인이 됐다. _assess와 snapshot_inputs가 CHECK_ID를 얻기 위해 화면 검증기를 먼저 불러온다. 또한 _resolved_view에 failed·blocked·unrun과 check_environment를 조합한 가상 입력을 주면 그대로 환경 확인을 반환했다. 실제 show에서 관찰한 잘못된 판정은 아니며 구버전 혼용이나 계약 변경에 대비한 경계 테스트다.
+
+**접근 방식.** 모든 검증기를 미리 로드하면 사용하지 않는 모듈의 장애까지 전파된다. 복원 전용 판정기를 만들면 기존 show와 규칙이 갈라진다. 기존 PipelineHistory에서 필요한 검증기만 불러오고 VerificationSnapshots가 반환 계약만 확인하는 방식을 채택한다. 새 인덱스·캐시·모델 호출은 추가하지 않는다.
+
+**2.2.2.2.2.2.1 · 검증기 판별과 원본 판정 일치 (구현)**
+
+`PipelineHistory._assess`와 대조 결과 검사에서 같은 `_verifier_kind`를 사용한다. 승인 기준·선택 항목에 저장된 필드로 검증기를 정한다. 다른 항목의 근거나 보고서 최상위 visual_result_set만으로 일반 항목을 화면 검증으로 분류하지 않는다.
+
+| 항목과 근거의 조합 | 처리 |
+|---|---|
+| 일반 항목 또는 전용 정책이 없는 tests, 전용 필드 없음 | reported 유지. 실행 수와 판정 범위는 null |
+| tests와 validation_commands_policy_sha256 | 기존 _tests가 영수증을 검사한다. baseline_regression의 총 실행 수와 실패 수를 보존한다 |
+| 예약된 화면 ID | 기존 _visual이 단일 화면 또는 이중 DPR 묶음을 검사한다. stored_pixels는 저장된 화면 범위로 한정한다 |
+| 다른 ID의 정의에 visual_policy 또는 visual_manifest_sha256, 다른 ID의 결과에 report_file 또는 report_sha256 | 해당 행만 unsupported_receipt로 미확인 처리한다. 화면 검증기 로드나 근거 파일 열기를 시도하지 않는다 |
+| 테스트 정책과 항목이 일치하지 않는 validation_receipt | 일반 보고로 낮추지 않고 해당 행만 미확인 처리한다 |
+
+일반 조회, 목록, WIP 지문 생성에서 같은 판별을 적용한다. 지문 대조 뒤에는 ref와 원본 결과를 다시 확인한다. note의 report.result, Pipeline의 checks[key].status와 reported_result 및 result를 대조한다. 이미 읽은 NoteIndex와 PipelineHistory의 세션을 사용하며 파일을 다시 읽지 않는다. `resolve_many`에서 재조회 충돌로 갱신하는 행에도 동일한 계약을 적용한다. 원본과 결과가 다르면 view를 제외하고 review_reference만 안내한다.
+
+**공통 반환 계약**
+
+- `resolve`가 원본·관계 지문을 확인하고 `_resolved_view`가 출처별 show의 상태를 검사한다. `resolve_many`의 변경 감지 후 재판정에도 같은 검사를 적용한다. 단일 판정 기준은 기존 note details와 PipelineHistory._assess에 둔다. 경고 문구를 파싱하거나 현재 상태를 다시 측정하지 않는다.
+- 예상 ref, status=found, 알려진 result와 next, bool인 review_required를 확인한다. note는 record_status와 files_since_record·evidence_status를, Pipeline은 evidence_status와 judgment_scope를 해당 계약에 맞게 검사한다. 선택한 note가 정상이라면 무관한 계보의 collection_status=incomplete만으로 무효화하지 않는다. 등록 파일이 없는 note의 files_since_record=unknown은 비교 실패의 증거가 아니다.
+- 필수 필드 누락·다른 ref·모순된 완화 지시는 고정 사유와 review_reference만 반환한다. 원문 view는 버린다. 기존의 더 보수적인 검토 지시는 유지한다. 정상 view에서 next와 review_required, 외부 next가 서로 어긋나지 않아야 한다.
+
+| 대조 후 관찰 | 허용할 행동과 보존할 정보 |
+|---|---|
+| 저장 시 미확인, 지문 차이, 필수 영수증 누락·불일치, 미지원 결과 | review_reference. 기존 사유를 유지하고 원문과 과거 통과를 숨긴다 |
+| 원본은 동일하지만 첨부 근거 변경·누락·확인 실패, 재조회 충돌, 용량 제한, 기준 가림·축약 | review_reference 우선. 검토 사유를 보존하고 다음 단계에서 완화하지 않는다 |
+| failed·blocked·unrun 또는 등록 파일 변경 | 검토가 우선하지 않으면 rerun_scope. check_environment만 지시하는 입력은 계약 오류로 처리한다 |
+| passed이며 상위 검토 사유 없음 | 기존 next를 유지한다. check_environment는 과거 결과에 한하며 현재 완료 판정으로 사용하지 않는다 |
+| 일반 보고 / 기준선 회귀 / 저장 화면 | reported를 receipt_verified로 올리지 않는다. baseline_regression은 전체·실패 수를 유지하고 stored_pixels는 저장 화면으로 한정한다. null은 0으로 바꾸지 않는다 |
+
+**2.2.2.2.2.2.1.1 · 검증 범위 및 근거 상태 대조 (구현)**
+
+- note는 기존 summary와 details를 공유한다. 인덱스의 원본 및 이미 대조한 파일 지문으로 표시할 내용을 다시 구성한다. 출처·환경·대상·행동·기대·관찰·방법·관련 경로 및 선택 필드의 유무까지 확인한다. 반환된 paths는 별도 목록으로 복사하여 원본 지문이 바뀌지 않게 한다.
+- 관련 파일 또는 첨부 근거의 비교 결과가 캐시에 없으면 상세 반환을 거부한다. 캐시에 있는 변경·누락·읽기 실패·용량 제한·재조회 충돌을 오래된 반환값으로 덮어쓸 수 없다. 추가 파일 읽기는 없다. 사실이 같고 검토 지시만 강화하는 경우에는 기존 review_reference를 허용한다.
+- Pipeline은 승인 정의에 기존 _labels를 적용해 가림, 비출력 문자 정리, 축약이 반영된 target·method·expected·target_version과 truncated_fields를 대조한다. 가려진 원문을 다시 출력하지 않는다.
+- 전용 필드는 위치도 검사한다. 항목 정의에 report_file·report_sha256·validation_receipt가 있거나 결과에 visual_policy·visual_manifest_sha256이 있으면 해당 항목만 unsupported_receipt로 처리한다. 세션 수준의 validation_commands_policy_sha256·visual_result_set도 개별 정의나 결과에 들어갈 수 없다. 관련 없는 확장 필드는 허용한다.
+- 회귀 기준은 범위 필드 오류 주입, paths 변경 후 원본 지문 유지, 오래된 상세 결과 주입과 추가 읽기 0회, 정상 가림·축약 결과 보존 및 잘못된 전용 필드가 있는 항목과 정상 항목의 동시 조회다.
+
+**2.2.2.2.2.2.2 · 의존성 격리 및 사유 전달 (예정)**
+
+기존 _unknown의 reason을 snapshot_inputs에서 다음 고정 사유로 매핑하고 SnapshotUnavailable의 허용 목록과 공유한다. 사유에 예외 문자열·파일 경로·ID를 붙이지 않는다. 행동은 모두 review_reference다.
+
+| 내부 실패 | 사용자 안내 |
+|---|---|
+| verifier_unavailable | 검증 모듈 확인 필요 |
+| receipt_missing | 검증 근거 누락 |
+| receipt_mismatch | 검증 근거 불일치 |
+| unsupported_receipt | 검증 형식 확인 필요 |
+| report_missing, check_missing | 보고서 또는 항목 누락 |
+| invalid_session_or_basis, invalid_report, invalid_check | 원본 기록 확인 필요 |
+| 기존 용량 제한·재조회 충돌 | 현재 고정 경고 유지 |
+| 미등록 원인 | 일반 미확인 사유만 표시 |
+
+사유 구분은 실제로 조회한 시점에 한정한다. 저장 당시 두 지문이 null인 행은 v1에 원인 정보가 없으므로 복원 때 새로 추정하거나 조회하지 않는다.
+
+
+- `omc_pipeline_history.py` 안에 기존 v1 보고서의 예약 항목 ID `browser-visual-controlled`를 판별하는 지점을 하나 둔다. _assess와 snapshot_inputs가 공유한다. 정상 설치 테스트에서 omc_visual_check.CHECK_ID와 일치를 확인한다. 화면 항목은 실제 모듈 로드 후에도 ID를 대조한다. 일반 항목은 CHECK_ID 확인만을 위해 화면 검증기를 로드하지 않는다. 알 수 없는 화면 정책이나 영수증이 붙은 항목은 일반 보고로 통과시키지 않는다.
+- 예약 ID를 역사적 형식의 일부로 고정하는 이유는 Guard와 화면 검증기 자체가 검증 정책에 해시로 고정되기 때문이다. 이 단계에서 두 파일을 수정해 기존 영수증의 호환성을 바꾸지 않는다. 향후 ID 변경은 지원할 형식을 별도로 검토한다.
+- `_tests`의 omc_validation_command, `_visual`의 omc_visual_check는 해당 검증 분기에서만 불러온다. omc_validation_command도 화면 모듈을 import하므로 화면 모듈 손상이 테스트 영수증 검사까지 막을 수 있다. 실제 의존하는 항목은 미확인으로 두고 검증을 생략해 통과시키지 않는다.
+- 기존 선택적 import 처리 원칙을 따른다. import 구간에서만 ImportError·SyntaxError·NameError를 모듈 사용 불가로 변환한다. 검증 함수 실행 중 NameError는 숨기지 않는다. 기존 INVALID 처리보다 먼저 모듈 실패를 구분하고 _unknown → snapshot_inputs → SnapshotUnavailable의 허용 사유로 전달한다. 예외 원문·모듈 경로는 노출하지 않는다.
+- 공통 초기화 실패는 기존 구역 경계를 유지한다. PipelineHistory 초기화 실패는 Pipeline 출처, 세션 기준 오류는 해당 세션, 개별 검증기 오류는 그 검증기에 의존하는 항목만 영향을 받는다. NoteIndex, 기존 세션·항목 캐시와 _SnapshotReader를 공유한다. 이미 실패한 항목의 원본을 다시 검색하지 않는다.
+
+**2.2.2.2.2.2.3 · 혼합 출처 인계와 종료 검증 (예정)**
+
+| 순서 | 기존 테스트에 추가할 사례 | 통과 기준 |
+|---|---|---|
+| 1. 판정 계약 | test_omc_verification에서 실제 note와 가상 비정상 view를 분리해 검사 | 참조 불일치·미지원 행동·미통과와 환경 확인 조합은 모두 검토로 전환. 정상 무경로 메모와 기존 재검토 사유 유지 |
+| 2. 검증기 격리 | test_omc_pipeline_history의 기존 보고서·Jest 영수증·화면 fixture에서 누락, 문법 오류, 초기화 NameError를 주입 | 같은 세션 일반 항목 유지, 의존 항목만 미확인, 정상 모듈에서 기존 지문·근거 수준 동일. 검증 함수 내부 NameError 전파 |
+| 3. 혼합 인계 | test_omc_context_save의 임시 설치본으로 note·일반 항목·검증기 의존 항목을 순서 바꿔 save 후 resolve_many | 정상 두 행의 지문·행동 동일, 실패 행의 ID·원문 노출 없음, 무관한 검증기 로드와 추가 파일 조회 없음 |
+
+기존 6개 관련 테스트 파일을 회귀 기준으로 삼는다. 동작 확인은 미리 저장한 보고서로 수행한다. 전체 회귀와 실제 CLI 복원은 다음 연결 단계에서 확인한다.
 
 **2.2.2.2.2.3 · 복원 연결 (예정)**
 
