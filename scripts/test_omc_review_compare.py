@@ -63,7 +63,7 @@ V5_FALSE_POSITIVE_ADJUDICATION_PATH = Path(__file__).resolve().parent / "fixture
 V5_FALSE_POSITIVE_FINAL_ADJUDICATION_PATH = Path(__file__).resolve().parent / "fixtures" / "omc_review_v5_false_positive_final_adjudication.json"
 V5_COMPARISON_DOC_PATH = Path(__file__).resolve().parents[1] / "docs" / "omc_review_synthetic_comparison.md"
 V5_ROADMAP_PATH = Path(__file__).resolve().parents[1] / "docs" / "automatic_model_routing_roadmap.md"
-OMC_REVIEW_SKILL_PATH = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "omc-review" / "SKILL.md"
+OMC_REVIEW_SKILL_PATH = Path(".agents/skills/omc-review/SKILL.md")
 OBSERVED_PROVIDER_RESULTS_PATH = Path(__file__).resolve().parent / "fixtures" / "omc_review_observed_provider_results.json"
 OBSERVED_PROVIDER_BATCH_PATH = Path(__file__).resolve().parent / "fixtures" / "omc_review_observed_provider_results_batch.json"
 
@@ -686,8 +686,11 @@ def test_v5_remeasurement_gate_command_rejects_invalid_reports_without_writing(t
     assert report_path.read_text(encoding="utf-8") == original_text
 
 
-def test_omc_review_skill_separates_non_behavioral_and_context_needed_findings():
-    skill = OMC_REVIEW_SKILL_PATH.read_text(encoding="utf-8")
+def test_omc_review_skill_separates_non_behavioral_and_context_needed_findings(installed_omc_target):
+    path = installed_omc_target / OMC_REVIEW_SKILL_PATH
+    template = Path(__file__).resolve().parents[1] / "templates" / OMC_REVIEW_SKILL_PATH
+    assert path.read_bytes() == template.read_bytes()
+    skill = path.read_text(encoding="utf-8")
 
     assert "non_behavioral" in skill
     assert "context_needed" in skill

@@ -1,8 +1,10 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
 import pytest
 import install
+from omc_hook_contract import codex_hooks_disabled
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -10,7 +12,6 @@ ROOT = Path(__file__).resolve().parent.parent
 @pytest.mark.parametrize('case', ['managed', 'modified', 'project_owned', 'other_drift', 'symlink'])
 def test_codex_force_install_preserves_foreign_receipt_files(tmp_path, case):
     """Synthetic previous receipt: other IDE files are outside Codex ownership."""
-    import json
     target = tmp_path / 'consumer'
     target.mkdir()
     command = [sys.executable, str(ROOT / 'scripts/install.py'), '--target', str(target)]
@@ -79,13 +80,24 @@ def test_retired_hub_preservation_requires_verified_scope(tmp_path, condition):
 
 @pytest.mark.parametrize('force', [False, True])
 def test_enabled_legacy_codex_hooks_block_install_without_mutation(tmp_path, force):
+    _assert_install_blocked(tmp_path, force, {"type": "command"}, "Legacy or unrecognized OMC Codex hook")
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_untyped_handler_blocks_install_without_mutation(tmp_path, force):
+    _assert_install_blocked(tmp_path, force, {}, "Unknown Codex hook handler for PostToolUse")
+
+
+def _assert_install_blocked(tmp_path, force, handler_options, message):
     target = tmp_path / 'consumer'
     target.mkdir()
     for name, content in {
         'scripts/omc_hub_push.py': 'print("legacy")\n',
         '.cursor/rules/omc-hub-sync.mdc': 'user-owned legacy instruction\n',
         '.claude/settings.json': '{"user":"preserve"}',
-        '.codex/hooks.json': '{"hooks":{"PostToolUse":[{"hooks":[{"command":".agent-hooks/omc-hub-push.sh"}]}]}}',
+        '.codex/hooks.json': json.dumps({"hooks": {"PostToolUse": [{"hooks": [
+            {**handler_options, "command": ".agent-hooks/omc-hub-push.sh"}
+        ]}]}}),
         '.agent-hooks/omc-hub-push.sh': '#!/bin/sh\necho user-original\n',
     }.items():
         p = target / name
@@ -95,7 +107,7 @@ def test_enabled_legacy_codex_hooks_block_install_without_mutation(tmp_path, for
     command = [sys.executable, str(ROOT / 'scripts/install.py'), '--target', str(target)]
     result = subprocess.run(command + (['--force'] if force else []), text=True, capture_output=True)
     assert result.returncode != 0
-    assert 'automatic hooks must be disabled' in result.stdout + result.stderr
+    assert message in result.stdout + result.stderr
     assert before == {str(p.relative_to(target)): p.read_bytes() for p in target.rglob('*') if p.is_file()}
     assert not (target / '.omc').exists()
 
@@ -141,7 +153,6 @@ def test_shell_no_external_calls(tmp_path):
     assert not log.exists()
 
 def test_templates_no_hub_automation():
-    import json
     # Removing payload may leave empty containers; files and links are still forbidden.
     for name in ('.claude', '.cursor'):
         foreign = ROOT / 'templates' / name
@@ -187,10 +198,11 @@ def test_new_install_and_strict_audit(tmp_path):
     assert doctor.returncode == 0, doctor.stdout + doctor.stderr
     assert 'omc-session-start.sh' not in doctor.stdout
     assert 'omc-pipeline-check.sh' not in doctor.stdout
+    assert codex_hooks_disabled(json.loads((tmp_path / '.codex/hooks.json').read_text()))
     for label in (
         'scripts/omc_pipeline_guard.py',
         '훅 파일 실행권한 (chmod +x)',
-        'Codex automatic hooks disabled',
+        'Codex OMC WIP notice',
     ):
         assert any('[OK]' in line and label in line for line in doctor.stdout.splitlines()), doctor.stdout
     result = subprocess.run([sys.executable, str(ROOT / 'scripts/omc_install_audit.py'), str(tmp_path), '--strict'], cwd=ROOT, text=True, capture_output=True)
@@ -202,7 +214,6 @@ def test_new_install_and_strict_audit(tmp_path):
 @pytest.mark.parametrize('modified', [False, True])
 def test_reinstall_preserves_previous_legacy_hook(tmp_path, name, force, modified):
     import hashlib
-    import json
 
     command = [sys.executable, '-B', str(ROOT / 'scripts/install.py'), '--target', str(tmp_path)]
     initial = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)

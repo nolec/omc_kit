@@ -29,7 +29,8 @@ def test_omc_workflow_requires_only_applicable_red_checkpoints():
 
 @pytest.mark.parametrize("base", [".agents", "templates/.agents"])
 @pytest.mark.parametrize("skill", ["omc-task", "omc-review"])
-def test_codex_skills_keep_manual_progress_boundary(base, skill):
-    text = (ROOT / base / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+def test_codex_skills_keep_manual_progress_boundary(base, skill, request):
+    root = ROOT if base == "templates/.agents" else request.getfixturevalue("installed_omc_target")
+    text = (root / base / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
     assert "자동으로 진행하지는 않습니다" in text
     assert "일반 대화의 자동 진입 금지는 유지한다" in text

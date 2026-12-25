@@ -12,10 +12,15 @@ def test_sync_map_does_not_recreate_singular_skill_templates():
 
 
 def test_sync_map_publishes_canonical_agent_skills():
-    assert (
-        ".agents/skills/omc-task/SKILL.md",
-        "templates/.agents/skills/omc-task/SKILL.md",
-    ) in omc_sync_ssot.SYNC_MAP
+    # Local companion skills are mirrored. Optional workflows ship from templates.
+    mapping = dict(omc_sync_ssot.SYNC_MAP)
+    for name in ("omc-cleanup", "omc-lesson", "omc-qa", "omc-wip"):
+        source = f".agents/skills/{name}/SKILL.md"
+        assert mapping[source] == f"templates/{source}"
+    for name in ("omc-task", "omc-review"):
+        source = f".agents/skills/{name}/SKILL.md"
+        assert source not in mapping
+        assert (omc_sync_ssot.ROOT / "templates" / source).is_file()
 
 
 def test_sync_map_only_accepts_kit_managed_agent_skills():
