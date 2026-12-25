@@ -429,6 +429,12 @@ def _build_checks(root: Path) -> list[Check]:
         fix_cmd="python3 scripts/install.py --target . --force",
     ))
 
+    if (root / ".omc/state/verification-notes").is_dir():
+        from omc_verification import git_private
+        if not git_private(root, ("probe.json",)):
+            checks.append(Check(".omc/state/verification-notes/ Git 제외", False, optional=True,
+                                detail="검증 메모의 Git 추적 또는 제외 규칙을 확인하세요."))
+
     if (root / ".omc/decisions").is_dir():
         try:
             visible = subprocess.run(

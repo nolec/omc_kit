@@ -1,0 +1,453 @@
+"""Explicit, project-local reports. No execution, approval or receipt creation."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+from collections import Counter, defaultdict, deque
+from datetime import datetime, timezone
+from pathlib import Path
+
+import omc_lesson as lesson
+
+FOLDER = Path(".omc/state/verification-notes")
+CHOICES = {
+    "environment": ("local", "mock", "qa", "production", "unknown"),
+    "source": ("agent_observed", "user_reported"),
+    "method": ("command", "browser", "manual"),
+    "result": ("failed", "blocked", "unrun", "passed"),
+}
+REQUIRED = set(CHOICES) | {"target", "action", "expected", "observed"}
+OPTIONAL = {"paths", "observed_at", "evidence_ref", "supersedes"}
+SECRET = re.compile(
+    r"(?i)\bbearer\s+\S+|(?:password|api[_-]?key|authorization|cookie|token|secret)\s*[:=]\s*\S+"
+    r"|gh[pousr]_\w{20,}|AKIA[A-Z0-9]{16}|-----BEGIN .*PRIVATE KEY-----|sk-[\w-]{20,}"
+)
+ERRORS = (ValueError, OSError, RuntimeError, TypeError, KeyError, OverflowError)
+
+
+def register(sub):
+    parser = sub.add_parser("verification", help="로컬 검증 보고 기록과 조회")
+    actions = parser.add_subparsers(dest="action", required=True)
+    record = actions.add_parser("record")
+    record.add_argument("--stdin", action="store_true", required=True)
+    show = actions.add_parser("show")
+    show.add_argument("--ref", required=True)
+    find = actions.add_parser("find")
+    selector = find.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--query")
+    selector.add_argument("--path")
+    find.add_argument("--environment", choices=CHOICES["environment"])
+    for cmd in (record, show, find):
+        cmd.add_argument("--target", type=Path, default=Path.cwd())
+        cmd.add_argument("--json", action="store_true")
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("invalid verification note")
+
+
+def valid_id(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{32}", value)
+
+
+def text(value):
+    require(isinstance(value, str) and 0 < len(value) <= 300 and value.strip()
+            and value.isprintable() and not SECRET.search(value))
+    value.encode("utf-8")
+
+
+def relative(name, *, evidence=False):
+    text(name)
+    path = Path(name)
+    require(path.parts and not path.is_absolute() and name == path.as_posix()
+            and ".." not in path.parts and ".git" not in name.lower().split("/")
+            and "\\" not in name)
+    if not evidence:
+        lesson._scope_name(name)
+        require(".omc" not in name.lower().split("/"))
+    return name
+
+
+def validate(data):
+    require(isinstance(data, dict) and REQUIRED <= data.keys() <= REQUIRED | OPTIONAL)
+    for key, value in data.items():
+        if key != "paths":
+            text(value)
+    for key, values in CHOICES.items():
+        require(data[key] in values)
+    paths = data.get("paths", [])
+    require(isinstance(paths, list) and len(paths) <= 10)
+    for name in paths:
+        relative(name)
+    require(len(paths) == len(set(paths)))
+    if "evidence_ref" in data:
+        relative(data["evidence_ref"], evidence=True)
+    if "observed_at" in data:
+        require(datetime.fromisoformat(data["observed_at"].replace("Z", "+00:00")).tzinfo)
+    if "supersedes" in data:
+        require(valid_id(data["supersedes"]))
+
+
+def load_note(root, key, read):
+    require(valid_id(key))
+    raw = read(root / FOLDER / (key + ".json"), root)
+    if raw is None:
+        return None
+    require(len(raw) <= 65536)
+    note = json.loads(raw.decode())
+    require(isinstance(note, dict) and set(note) == {
+        "schema_version", "id", "created_at", "report", "files", "evidence_sha256"})
+    require(note["schema_version"] in (1, 2) and note["id"] == key)
+    require(datetime.fromisoformat(note["created_at"]).tzinfo == timezone.utc)
+    data = note["report"]
+    validate(data)
+    require(data.get("supersedes") != key)
+    require(isinstance(note["files"], dict) and set(note["files"]) == set(data.get("paths", [])))
+    hashes = list(note["files"].values())
+    if "evidence_ref" in data:
+        hashes.append(note["evidence_sha256"])
+    else:
+        require(note["evidence_sha256"] is None)
+    require(all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes))
+    return note
+
+
+def digest(root, name, read):
+    raw = read(root / name, root)
+    return hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+
+def same_scope(a, b):
+    fixed = ("target", "action", "expected", "environment", "method", "source",
+             "observed_at", "evidence_ref")
+    return (all(a.get(k) == b.get(k) for k in fixed)
+            and set(a.get("paths", [])) == set(b.get("paths", [])))
+
+
+def git_private(root, names=()):
+    """Check both already visible JSON and each prospective path without editing Git."""
+    from omc_state import _status_git, _status_git_env
+    try:
+        env = _status_git_env()
+        if env is None:
+            return False
+        env["LC_ALL"] = "C"
+        repo = _status_git(root, env, "rev-parse", "--is-inside-work-tree")
+        if repo.returncode:
+            if os.path.lexists(root / ".git") or not repo.stderr.startswith(b"fatal: not a git repository"):
+                return False
+            # Keep new files private if Git is initialized later.
+            rules = root / FOLDER / ".gitignore"
+            return (not rules.is_symlink() and rules.is_file() and rules.stat().st_size < 1024
+                    and rules.read_bytes() == b"/*.json\n/.gitignore\n")
+        if repo.stdout.strip() != b"true":
+            return False
+        visible = _status_git(root, env, "ls-files", "--cached", "--others",
+                              "--exclude-standard", "-z", "--", str(FOLDER))
+        if visible.returncode or any(p.endswith(b".json") for p in visible.stdout.split(b"\0")):
+            return False
+        return all(_status_git(root, env, "check-ignore", "-q", "--", str(FOLDER / n)).returncode == 0
+                   for n in names)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def marker_name(parent, child):
+    return f"{parent}.{child}.corrected.json"
+
+
+def record(root, folder, read):
+    raw = sys.stdin.buffer.read(8193)
+    require(len(raw) <= 8192)
+    data = json.loads(raw.decode())
+    validate(data)
+    parent = data.get("supersedes")
+    if parent:
+        original = load_note(root, parent, read)
+        if original:
+            for field in ("observed_at", "evidence_ref"):
+                if field in original["report"]:
+                    data.setdefault(field, original["report"][field])
+        if not original or not same_scope(original["report"], data):
+            return {"status": "invalid", "error": "정정 대상과 범위를 확인하세요. 다른 검증은 별도로 기록하세요."}
+
+    def fingerprint(name):
+        value = digest(root, name, read)
+        require(value)
+        return value
+
+    if parent:
+        # A correction edits a report, never the observation's comparison baseline.
+        files = original["files"]
+        evidence = original["evidence_sha256"]
+    else:
+        files = {name: fingerprint(name) for name in data.get("paths", [])}
+        evidence = fingerprint(data["evidence_ref"]) if "evidence_ref" in data else None
+    key = uuid.uuid4().hex
+    note = dict(schema_version=2, id=key, created_at=datetime.now(timezone.utc).isoformat(),
+                report=data, files=files, evidence_sha256=evidence)
+    old = os.umask(0o077)
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        require(folder.resolve() == folder)
+        lesson._protect_decision_files(folder)
+        names = [key + ".json"]
+        if parent:
+            names.append(marker_name(parent, key))
+        if not git_private(root, names):
+            return {"status": "invalid", "error": "검증 기록의 Git 제외 및 추적 상태를 확인하세요."}
+        if parent:
+            # Publish intent first. An interrupted write must never revive a superseded pass.
+            lesson._publish_json(folder / names[1], {"parent": parent, "child": key})
+        lesson._publish_json(folder / names[0], note)
+    finally:
+        os.umask(old)
+    return {"status": "recorded", "ref": "note:" + key}
+
+
+def compare(root, name, expected, read, cache):
+    try:
+        if name not in cache:
+            cache[name] = digest(root, name, read)
+        actual = cache[name]
+    except ERRORS:
+        return "unknown"
+    if actual is None:
+        return "missing"
+    return "unchanged" if expected == actual else "changed"
+
+
+def details(root, note, view, read, cache):
+    data = note["report"]
+    states = {compare(root, name, h, read, cache) for name, h in note["files"].items()}
+    files = "unknown"
+    if states & {"missing", "changed"}:
+        files = "changed"
+    elif states == {"unchanged"}:
+        files = "unchanged"
+    evidence, status = "not_provided", "reported"
+    if "evidence_ref" in data:
+        evidence = compare(root, data["evidence_ref"], note["evidence_sha256"], read, cache)
+        status = "evidence_attached" if evidence == "unchanged" else "unavailable"
+    if view["review_required"] or status == "unavailable":
+        action = "review_reference"
+    elif files == "changed" or data["result"] != "passed":
+        action = "rerun_scope"
+    else:
+        action = "check_environment"
+    return dict({**data, **view},
+                snapshot_origin="record_time", files_since_record=files,
+                execution_code_match="unknown", environment_match="unknown",
+                evidence_file=evidence, evidence_status=status, next=action)
+
+
+class NoteIndex:
+    """One read-only snapshot per command, reusable across WIP references."""
+
+    def __init__(self, root, read):
+        self.root, self.read = root, read
+        self.folder = root / FOLDER
+        require(self.folder.resolve() == self.folder)
+        self.digests = {}
+        self.notes = {}
+        self.children = defaultdict(set)
+        self.missing = set()
+        self.damaged = set()
+        unknown = set()
+        markers = set()
+        links = defaultdict(set)
+        errors = set()
+
+        def link(parent, child):
+            links[parent].add(child)
+            links[child].add(parent)
+
+        for path in self.folder.iterdir() if self.folder.exists() else ():
+            if path.suffix != ".json":
+                continue
+            pair = None
+            try:
+                if path.name.endswith(".corrected.json"):
+                    parent, child, _, _ = path.name.split(".")
+                    require(valid_id(parent) and valid_id(child) and parent != child)
+                    pair = (parent, child)
+                    link(parent, child)
+                    self.children[parent].add(child)
+                    require(json.loads(read(path, root)) == {"parent": parent, "child": child})
+                    markers.add(pair)
+                else:
+                    note = load_note(root, path.stem, read)
+                    require(note)
+                    self.notes[path.stem] = note
+            except ERRORS:
+                errors.add(path.name)
+                if pair:
+                    self.damaged.update(pair)
+                else:
+                    unknown.add(path.stem)
+
+        # Only a validated marker can attribute a corrupt body to a known correction.
+        unknown.difference_update(child for _, child in markers)
+        self.unattributed = bool(unknown)
+        for key, note in self.notes.items():
+            parent = note["report"].get("supersedes")
+            if not parent:
+                continue
+            link(parent, key)
+            original = self.notes.get(parent)
+            if original and (not same_scope(original["report"], note["report"])
+                             or original["files"] != note["files"]
+                             or original["evidence_sha256"] != note["evidence_sha256"]):
+                # A legacy correction with a changed baseline cannot replace the original.
+                self.children[parent].discard(key)
+                self.damaged.update((parent, key))
+                errors.add(key + ".json")
+                continue
+            self.children[parent].add(key)
+            if note["schema_version"] == 2 and (parent, key) not in markers:
+                self.damaged.add(key)
+                errors.add(marker_name(parent, key))
+
+        for parent, keys in self.children.items():
+            for child in keys.copy():
+                if child not in self.notes:
+                    self.missing.add(parent)
+                    self.damaged.add(parent)
+                    errors.add(child + ".json")
+                elif self.notes[child]["report"].get("supersedes") != parent:
+                    keys.remove(child)
+                    self.damaged.update((parent, child))
+                    errors.add(marker_name(parent, child))
+
+        roots = deque((key, False, False, note["created_at"]) for key, note in self.notes.items()
+                      if "supersedes" not in note["report"])
+        for parent, keys in self.children.items():
+            if parent not in self.notes:
+                roots.extend((k, len(keys) > 1, True, None) for k in keys)
+        self.lineage = {}
+        self.origins = {}
+        while roots:
+            key, fork, missing, origin = roots.popleft()
+            if key not in self.notes:
+                continue
+            fork = fork or len(self.children[key]) > 1
+            self.lineage[key] = (fork, missing)
+            self.origins[key] = origin
+            roots.extend((child, fork, missing, origin) for child in self.children[key])
+        for key in self.notes.keys() - self.lineage.keys():
+            errors.add(key + ".json")
+            self.damaged.add(key)
+
+        # Propagate identified damage through its connected component only.
+        pending = list(self.damaged)
+        while pending:
+            for neighbor in links[pending.pop()] - self.damaged:
+                self.damaged.add(neighbor)
+                pending.append(neighbor)
+        self.broken = len(errors)
+        self.status = "incomplete" if self.broken else "found"
+
+    def summary(self, key):
+        note = self.notes[key]
+        data = note["report"]
+        conflict, missing = self.lineage.get(key, (True, True))
+        affected = self.unattributed or key in self.damaged
+        review = bool(affected or conflict or self.children[key] or missing)
+        return dict(ref="note:" + key, created_at=note["created_at"], conflict=conflict,
+                    original_created_at=self.origins.get(key), record_status="incomplete" if affected else "valid",
+                    corrections=sorted(self.children[key]), missing_ancestor=missing,
+                    missing_correction=key in self.missing, review_required=review,
+                    **{k: data[k] for k in ("target", "action", "source", "result", "environment", "method")})
+
+    def show(self, ref):
+        key = ref.removeprefix("note:")
+        require(ref.startswith("note:") and valid_id(key))
+        if key not in self.notes:
+            path = self.folder / (key + ".json")
+            return {"status": "invalid" if path.is_symlink() or path.exists() else "absent"}
+        view = self.summary(key)
+        status = "incomplete" if view["record_status"] == "incomplete" else "found"
+        return dict(status=status, collection_status=self.status,
+                    **details(self.root, self.notes[key], view, self.read, self.digests))
+
+    def find(self, args):
+        if args.path is not None:
+            relative(args.path)
+        else:
+            text(args.query)
+        docs = []
+        for key, note in self.notes.items():
+            data = note["report"]
+            if key not in self.lineage or self.children[key]:
+                continue
+            if args.environment and args.environment != data["environment"]:
+                continue
+            if args.path and args.path not in note["files"]:
+                continue
+            docs.append((Path(key), data["target"] + " " + data["action"]))
+        scores = {path.name: 0 for path, _ in docs}
+        coverage = {}
+        if args.query:
+            scores = {path.name: score for score, path, _ in lesson._bm25_scores(args.query, docs)
+                      if score > 0}
+            terms = set(lesson._tokenize(args.query))
+            coverage = {p.name: len(terms.intersection(lesson._tokenize(body))) for p, body in docs}
+
+        def rank(key):
+            note = self.notes[key]
+            result = note["report"]["result"]
+            return (coverage.get(key, 0), self.lineage[key][0], -CHOICES["result"].index(result),
+                    scores[key], note["created_at"], key)
+
+        keys = sorted(scores, key=rank, reverse=True)
+        omitted = Counter(self.notes[k]["report"]["result"] for k in keys[3:])
+        items = [dict(self.summary(k), evidence_checked=False, requires_detail_check=True,
+                      execution_code_match="unknown", environment_match="unknown") for k in keys[:3]]
+        return dict(status=self.status if keys or self.broken else "absent", invalid_count=self.broken,
+                    items=items, omitted=dict(omitted))
+
+
+def run(args, read):
+    try:
+        root = args.target.resolve(strict=True)
+        folder = root / FOLDER
+        require(root.is_dir() and folder.resolve() == folder)
+        if args.action == "record":
+            result = record(root, folder, read)
+        else:
+            index = NoteIndex(root, read)
+            result = index.show(args.ref) if args.action == "show" else index.find(args)
+        code = 2 if "error" in result else int(result["status"] in ("invalid", "incomplete")
+                   or (args.action == "show" and result["status"] == "absent"))
+    except ERRORS:
+        result, code = {"status": "invalid", "error": "입력 형식·민감정보·경로·접근 권한을 확인하세요."}, 2
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    elif "error" in result:
+        print(result["error"], file=sys.stderr)
+    elif args.action == "record":
+        print(result["ref"])
+    else:
+        print("검증 보고 조회", result["status"], "· 현재 실행 코드와 환경 일치 여부 미확인")
+        if args.action == "find":
+            print("검색 후보 · 근거 미검사 · show로 상세 확인 필요")
+        for item in result.get("items", [result] if "ref" in result else []):
+            print(item["ref"], item["created_at"], item["method"], item["target"], item["action"], item["environment"],
+                  item["source"], "기록상 결과", item["result"])
+            if item["review_required"]:
+                print("참조 검토 필요", item["corrections"], "정정 충돌" if item["conflict"] else "",
+                      "원본 누락" if item["missing_ancestor"] else "",
+                      "정정 누락" if item["missing_correction"] else "")
+            if "next" in item:
+                print("기대", item["expected"], "관찰", item["observed"])
+                print("저장 이후 파일", item["files_since_record"], "근거", item["evidence_status"],
+                      "다음 확인", item["next"])
+        if result.get("omitted"):
+            print("생략한 기록", result["omitted"])
+    return code

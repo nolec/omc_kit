@@ -12,7 +12,11 @@ import pytest
 
 ROOT = Path(__file__).parent.parent
 SCRIPT = ROOT / "scripts" / "omc_context_save.py"
-WIP_DIR = ROOT / ".omc" / "wip"
+@pytest.fixture(autouse=True)
+def isolated_wip(tmp_path, monkeypatch):
+    directory = tmp_path / ".omc" / "wip"
+    monkeypatch.setenv("OMC_WIP_PATH", str(directory / "latest.json"))
+    return directory
 
 
 def _run(*args, **kwargs):
@@ -32,48 +36,48 @@ class TestContextSaveExists:
 
 
 class TestContextSave:
-    def test_save_creates_wip_dir(self):
+    def test_save_creates_wip_dir(self, isolated_wip):
         """save 실행 시 .omc/wip/ 디렉토리가 생성되어야 한다"""
         _run("save", "--decisions", "테스트 결정", "--remaining", "남은 작업")
-        assert WIP_DIR.exists(), ".omc/wip/ 디렉토리 없음"
+        assert isolated_wip.exists(), ".omc/wip/ 디렉토리 없음"
 
-    def test_save_creates_latest_json(self):
+    def test_save_creates_latest_json(self, isolated_wip):
         """save 실행 시 .omc/wip/latest.json이 생성되어야 한다"""
         _run("save", "--decisions", "결정A", "--remaining", "남은B")
-        latest = WIP_DIR / "latest.json"
+        latest = isolated_wip / "latest.json"
         assert latest.exists(), ".omc/wip/latest.json 없음"
 
-    def test_save_stores_decisions(self):
+    def test_save_stores_decisions(self, isolated_wip):
         """save --decisions 값이 latest.json에 저장되어야 한다"""
         _run("save", "--decisions", "OrderConfirm 컬럼 재구성 완료")
-        data = json.loads((WIP_DIR / "latest.json").read_text(encoding="utf-8"))
+        data = json.loads((isolated_wip / "latest.json").read_text(encoding="utf-8"))
         assert "OrderConfirm" in data.get("decisions", ""), \
             f"decisions 저장 안 됨: {data}"
 
-    def test_save_stores_remaining(self):
+    def test_save_stores_remaining(self, isolated_wip):
         """save --remaining 값이 latest.json에 저장되어야 한다"""
         _run("save", "--remaining", "취소 모달 연동 미완")
-        data = json.loads((WIP_DIR / "latest.json").read_text(encoding="utf-8"))
+        data = json.loads((isolated_wip / "latest.json").read_text(encoding="utf-8"))
         assert "취소" in data.get("remaining", ""), \
             f"remaining 저장 안 됨: {data}"
 
-    def test_save_stores_failed_approaches(self):
+    def test_save_stores_failed_approaches(self, isolated_wip):
         """save --failed 값이 latest.json에 저장되어야 한다"""
         _run("save", "--failed", "직접 API 호출 → 상태 꼬임으로 포기")
-        data = json.loads((WIP_DIR / "latest.json").read_text(encoding="utf-8"))
+        data = json.loads((isolated_wip / "latest.json").read_text(encoding="utf-8"))
         assert "포기" in data.get("failed_approaches", ""), \
             f"failed_approaches 저장 안 됨: {data}"
 
-    def test_save_stores_timestamp(self):
+    def test_save_stores_timestamp(self, isolated_wip):
         """save 시 saved_at 타임스탬프가 저장되어야 한다"""
         _run("save", "--decisions", "타임스탬프 테스트")
-        data = json.loads((WIP_DIR / "latest.json").read_text(encoding="utf-8"))
+        data = json.loads((isolated_wip / "latest.json").read_text(encoding="utf-8"))
         assert "saved_at" in data, f"saved_at 없음: {data}"
 
-    def test_save_stores_git_context(self):
+    def test_save_stores_git_context(self, isolated_wip):
         """save 시 현재 브랜치·커밋 정보가 저장되어야 한다"""
         _run("save", "--decisions", "git 컨텍스트 테스트")
-        data = json.loads((WIP_DIR / "latest.json").read_text(encoding="utf-8"))
+        data = json.loads((isolated_wip / "latest.json").read_text(encoding="utf-8"))
         assert "branch" in data or "commit" in data, \
             f"git 컨텍스트 없음: {data}"
 
@@ -146,11 +150,11 @@ def test_restore_git_relationship_with_command_config(tmp_path, override, advanc
 
 
 class TestContextSaveShortForm:
-    def test_save_without_args_uses_defaults(self):
+    def test_save_without_args_uses_defaults(self, isolated_wip):
         """인수 없이 save 호출 시 git 정보만으로도 저장되어야 한다"""
         r = _run("save")
         assert r.returncode == 0
-        assert (WIP_DIR / "latest.json").exists()
+        assert (isolated_wip / "latest.json").exists()
 
 
 @pytest.fixture

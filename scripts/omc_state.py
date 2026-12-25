@@ -4407,6 +4407,11 @@ def _status_read_only(project_root: Path) -> str:
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Persist and compact OMC-style project state.")
     sub = ap.add_subparsers(dest="command", required=True)
+    if sys.argv[1:2] == ["verification"]:
+        import omc_verification
+        omc_verification.register(sub)
+    else:
+        sub.add_parser("verification", help="Record or inspect local verification notes.")
 
     init = sub.add_parser("init", help="Create the .omc state tree.")
     init.add_argument("--target", type=Path, default=Path.cwd(), help="Target repository root.")
@@ -4551,6 +4556,10 @@ def _parser() -> argparse.ArgumentParser:
 def main() -> int:
     ap = _parser()
     args = ap.parse_args()
+
+    if args.command == "verification":
+        import omc_verification
+        return omc_verification.run(args, _status_read_bytes)
 
     if args.command == "init":
         init_state(omc_utils.project_root(args.target), force=bool(args.force))

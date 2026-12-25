@@ -220,6 +220,8 @@ def _run_guarded(project_root: Path, *, label: str, command: list[str]) -> int:
 
 def main() -> int:
     argv = sys.argv[1:]
+    if argv[:2] == ["state", "verification"]:
+        return _run_script(_kit_root() / "scripts" / "omc_state.py", argv[1:])
     if argv and argv[0] == "workspace-entry":
         return _run_script(_kit_root() / "scripts" / "omc_workspace_entry.py", argv[1:])
     commands = direct_commands()
@@ -531,6 +533,7 @@ def main() -> int:
 
     state = sub.add_parser("state", help="Manage persistent .omc state.")
     state_sub = state.add_subparsers(dest="state_command", required=True)
+    state_sub.add_parser("verification", help="Record or inspect local verification notes.")
     state_init = state_sub.add_parser("init", help="Initialize .omc state files.")
     state_init.add_argument("--target", type=Path, default=Path.cwd(), help="Target repository root.")
     state_init.add_argument("--force", action="store_true", help="Rebuild derived files.")

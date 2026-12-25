@@ -12,6 +12,26 @@ Codex에서 Superpowers로 계획·구현·검증을 진행하고, OMC 명령은
 
 전체 사용 흐름은 [Superpowers와 함께 쓰는 Quickstart](docs/omc_quickstart.md)를 참고하세요.
 
+## 검증 메모
+
+결과 기록이나 검증 인계를 요청받았을 때만 프로젝트의 `.omc/state/verification-notes/`에 한 항목씩 저장합니다. 원본 로그·개인정보·인증값은 제외하세요. 예시의 관찰 내용은 실제 확인한 사실로 바꿔 사용하세요.
+
+```sh
+python3 scripts/omc.py state verification record --stdin <<'JSON'
+{"target":"카드 목록","action":"카드 재등록","expected":"목록 갱신","observed":"목록이 갱신되지 않음","environment":"qa","method":"browser","source":"user_reported","result":"failed"}
+JSON
+python3 scripts/omc.py state verification find --query "카드" --environment qa
+python3 scripts/omc.py state verification show --ref note:ID --json
+```
+
+`note:ID`는 저장 또는 검색 결과의 참조로 바꾸세요. 정정하려면 새 입력에 `"supersedes":"기존 ID"`를 추가합니다. ID만 넣고 `note:` 접두사는 제외하세요. 선택 항목 `paths`에 관련 파일의 상대 경로 배열을 넣으면 `find --path 경로`로 조회하고 `show`에서 저장 이후 변경 여부를 비교할 수 있습니다. `evidence_ref`는 로컬 근거 파일 하나의 상대 경로입니다. 메모는 과거 보고이며 현재 실행 코드·배포 환경이나 테스트 성공을 인증하지 않습니다.
+
+정정은 같은 대상·행동·기대 결과·환경·검증 방법·출처·파일 범위에서 관찰 내용이나 판정의 오기재를 고칠 때 사용합니다. 관찰 시각과 근거 경로는 생략하면 기존 값을 이어받으며 바꿀 수 없습니다. 정정해도 처음 저장한 코드와 근거의 지문이 유지됩니다. 다시 실행한 결과는 새 메모로 남깁니다. 정정 표시 파일(`*.corrected.json`)은 이력 보존에 필요합니다. 후속 기록 누락이나 정정 충돌은 검토 대상으로 표시됩니다.
+
+전체 기록 중 일부가 손상되면 검색 결과에 `incomplete`가 표시됩니다. 상세 조회의 `collection_status`는 전체 상태이고 `record_status`는 개별 기록의 상태입니다. 손상된 정정 이력을 특정할 수 있으면 관련 없는 메모의 다음 행동은 그대로 유지합니다. 손상 범위를 알 수 없으면 전체 기록에 검토를 권장합니다.
+
+검색은 일치한 검색어 수를 우선하고 같은 범위에서는 충돌과 실패를 먼저 보여줍니다. 검색 후보는 근거를 검사하기 전이므로 `show`로 확인하세요. Git에 노출될 수 있거나 이미 추적 중인 메모가 있으면 저장이 중단됩니다. `python3 scripts/omc_doctor.py --target .`으로 제외 상태를 확인하세요.
+
 ## 장기 결정 조회와 기록
 
 작업을 이어갈 때는 WIP에 진행 상황과 결정 ID를 남깁니다. 반복되는 실수와 예방 방법은 Lesson에 기록합니다. 여러 작업에서 다시 참조할 선택과 이유는 명시적으로 요청받았을 때만 프로젝트의 `.omc/decisions/<id>.json`에 남깁니다. WIP 메모나 AI 추측은 자동으로 장기 결정이 되지 않습니다. 기록은 참고 자료이며 명령 실행이나 승인 근거로 사용하지 않습니다. 비밀 정보나 대화 원문을 넣지 마세요.
