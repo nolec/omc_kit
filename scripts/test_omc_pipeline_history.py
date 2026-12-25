@@ -1,0 +1,421 @@
+"""Only generated projects and receipts. No workspace WIP or live sessions."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+import omc_pipeline_guard as guard
+from test_omc_verification import call
+from test_omc_validation_command import project, validation, freeze, cli
+
+REF = 'pipeline:s:tests'
+
+
+def put(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value))
+
+
+def fixture(root, names=('tests',), **extra):
+    basis = dict(session_id='s', revision=1, request='private request', approval_reference='approval',
+                 checks=[dict(id=name, target='payment', method='command', pass_condition='목록 갱신',
+                              target_version='v1') for name in names], **extra)
+    report = dict(session_id='s', basis_sha256=guard._basis_digest(basis),
+                  checks={c['id']: dict(definition_sha256=guard._check_digest(c), status='passed',
+                                       evidence='private log', code_snapshot_sha256='a'*64)
+                          for c in basis['checks']})
+    put(root/'.omc/verification-bases/s/1.json', basis)
+    path = root/'.omc/verification/s.json'
+    put(path, report)
+    return path, report
+
+
+def show(root, ref=REF, code=0):
+    return call(root, 'show', '--ref', ref, code=code)
+
+
+def test_read_only(tmp_path):
+    fixture(tmp_path)
+    before = {p: p.stat().st_mtime_ns for p in tmp_path.rglob('*')}
+    v = show(tmp_path)
+    assert v['result'] == 'passed' and v['source'] == 'pipeline_record'
+    assert v['expected'] == '목록 갱신' and v['evidence_status'] == 'reported'
+    assert v['execution_code_match'] == v['environment_match'] == 'unknown'
+    assert v['test_count'] is None and v['next'] == 'check_environment'
+    assert 'private' not in json.dumps(v)
+    assert before == {p: p.stat().st_mtime_ns for p in tmp_path.rglob('*')}
+
+
+def test_priority_and_isolation(tmp_path):
+    path, r = fixture(tmp_path, [f'c{i}' for i in range(14)])
+    r['checks']['c13']['status'] = 'failed'
+    r['checks']['c12']['evidence'] = ' '
+    r['checks']['c11'].update(status='unrun', evidence='')
+    put(path, r)
+    out = call(tmp_path, 'find', '--session-id', 's', code=1)
+    assert len(out['items']) == 10 and out['omitted'] == 4
+    assert {v['ref'] for v in out['items'][:3]} == {f'pipeline:s:c{i}' for i in (11,12,13)}
+    assert len(call(tmp_path, 'find', '--session-id', 's', '--all', code=1)['items']) == 14
+    assert show(tmp_path, 'pipeline:s:c0')['result'] == 'passed'
+    assert show(tmp_path, 'pipeline:s:c12', 1)['result'] == 'unknown'
+    assert show(tmp_path, 'pipeline:s:c13')['next'] == 'rerun_scope'
+
+
+@pytest.mark.parametrize('defect', ['basis','definition','snapshot','set','duplicate','revision','link',
+                                    'generation','session','oversize','malformed'])
+def test_untrusted(tmp_path, defect):
+    path, r = fixture(tmp_path)
+    if defect == 'basis':
+        r['basis_sha256'] = '0'*64
+    if defect == 'definition':
+        r['checks']['tests']['definition_sha256'] = '0'*64
+    if defect == 'snapshot':
+        del r['checks']['tests']['code_snapshot_sha256']
+    if defect == 'set':
+        r['checks']['extra'] = {}
+    if defect == 'generation':
+        r['edit_resume'] = {}
+    if defect == 'session':
+        r['session_id'] = 'other'
+    if defect == 'malformed':
+        r['checks']['tests'] = []
+    put(path, r)
+    if defect == 'duplicate':
+        path.write_text('{"session_id":"s",'+path.read_text()[1:])
+    if defect == 'revision':
+        put(tmp_path/'.omc/verification-bases/s/2.json', {})
+    if defect == 'link':
+        src = tmp_path/'.omc/verification-bases/s'
+        src.rename(src.parent/'old')
+        src.symlink_to('old')
+    if defect == 'oversize':
+        with path.open('ab') as stream:
+            stream.truncate(9*1024*1024)
+    v = show(tmp_path, code=1)
+    assert v['result'] == 'unknown' and v['review_required']
+
+
+def test_arguments(tmp_path):
+    assert show(tmp_path, code=1)['status'] == 'absent'
+    call(tmp_path, 'find', '--session-id', '../x', code=2)
+    call(tmp_path, 'find', '--session-id', 's', '--environment', 'qa', code=2)
+    call(tmp_path, 'find', '--query', 'abc', '--all', code=2)
+    assert not list(tmp_path.iterdir())
+
+
+def test_required_receipt_missing(tmp_path):
+    fixture(tmp_path, validation_commands_policy_sha256='a'*64, run_id='run')
+    assert show(tmp_path, code=1)['reason'] == 'receipt_missing'
+
+
+def test_visual_missing(tmp_path):
+    fixture(tmp_path, ['browser-visual-controlled'])
+    assert show(tmp_path, 'pipeline:s:browser-visual-controlled', 1)['result'] == 'unknown'
+
+
+@pytest.mark.parametrize('visual_input', [False, True])
+def test_real_historical_jest(validation, monkeypatch, visual_input):
+    root, proposal = validation
+    proposal.update(session_id='s', run_id='run')
+    if visual_input:
+        import omc_visual_check as visual
+        builder = '.omc/visual-input/build-pixels.cjs'
+        policy = dict(schema_version='omc-visual-policy/v1', criteria=visual.CRITERIA,
+                      variants=visual.VARIANTS, dprs=[1, 2], images_per_variant=2,
+                      builder_inputs={builder: visual.sha((root/builder).read_bytes())})
+        put(root/'.omc/visual-requirement.json', dict(profile=visual.AD_PROFILE, run_id='run', policy=policy))
+    root, pin = freeze(validation)
+    ref = json.loads(cli(root, 'run', '--profile', 'tests').stdout)['receipt']
+    path, r = fixture(root, validation_commands_policy_sha256=pin['sha256'], run_id='run')
+    item = r['checks']['tests']
+    receipt = json.loads((root/ref['path']).read_text())
+    item.update(validation_receipt=ref, code_snapshot_sha256=receipt['after'])
+    put(path, r)
+    (root/'new-file.txt').write_text('later change')
+    v = show(root)
+    assert v['evidence_status'] == 'receipt_verified' and v['result'] == 'passed'
+    assert v['test_count'] > 0 and v['failed_count'] > 0
+    from collections import Counter
+    from omc_pipeline_history import PipelineHistory
+    from omc_state import _status_read_bytes
+    counts = Counter()
+    original = Path.read_bytes
+
+    def direct(p):
+        counts[p] += 1
+        return original(p)
+
+    def bounded(p, base):
+        counts[p] += 1
+        return _status_read_bytes(p, base)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_bytes', direct)
+        history = PipelineHistory(root, bounded)
+        assert history.find('s')['items'][0]['result'] == 'passed'
+        assert history.show('s', 'tests')['evidence_status'] == 'receipt_verified'
+    for path_read in [root/'.omc/baseline.json', root/'.omc/validation-commands/policy.json',
+                      root/ref['path'], root/receipt['artifacts']['jest']['path'],
+                      root/receipt['stdout']['path'], root/receipt['stderr']['path'],
+                      Path(proposal['tools']['pixel_builder']['path']),
+                      Path(proposal['tools']['node']['path'])]:
+        assert counts[path_read] == 1, path_read
+
+    from omc_validation_command import validate_receipt
+    with pytest.raises(ValueError, match='cached_reads_require_historical_tests'):
+        validate_receipt(root, ref, pin['sha256'], 'tests', reads=object())
+    with pytest.raises(ValueError, match='cached_reads_require_historical_tests'):
+        validate_receipt(root, ref, pin['sha256'], 'lint', historical=True, reads=object())
+    # A second reference to cached bytes must still satisfy its own digest.
+    with pytest.raises(ValueError):
+        history._bound(dict(ref, sha256='0'*64))
+    output = root/receipt['artifacts']['jest']['path']
+    original_bytes = output.read_bytes()
+    output.write_bytes(original_bytes + b' ')
+    assert show(root, code=1)['reason'] == 'receipt_mismatch'
+    output.write_bytes(original_bytes)
+    row = call(root, 'find', '--session-id', 's')['items'][0]
+    assert row['judgment_scope'] == 'baseline_regression'
+    item['status'] = 'failed'
+    put(path, r)
+    assert show(root, code=1)['reason'] == 'receipt_mismatch'
+    item['status'] = 'passed'
+    ref['sha256'] = '0'*64
+    put(path, r)
+    assert show(root, code=1)['result'] == 'unknown'
+
+
+def test_redaction_and_cache(tmp_path):
+    from omc_pipeline_history import PipelineHistory
+    from omc_state import _status_read_bytes
+    path, report = fixture(tmp_path)
+    basis_path = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(basis_path.read_text())
+    definition = basis['checks'][0]
+    definition.update(target='Bearer privatekey', method='a\nb', target_version='v'*200)
+    report['basis_sha256'] = guard._basis_digest(basis)
+    report['checks']['tests']['definition_sha256'] = guard._check_digest(definition)
+    put(path, report)
+    put(basis_path, basis)
+    reads = []
+
+    def read(p, root):
+        reads.append(p)
+        return _status_read_bytes(p, root)
+
+    index = PipelineHistory(tmp_path, read)
+    index.find('s')
+    v = index.show('s', 'tests')
+    assert reads == [path, basis_path]
+    assert v['truncated_fields'] == ['target_version'] and v['review_required']
+    v['truncated_fields'].clear()
+    assert index.show('s', 'tests')['truncated_fields'] == ['target_version']
+    assert v['next'] == 'review_reference'
+    assert v['target'] == '[redacted]' and v['method'] == 'a b' and len(v['target_version']) == 120
+
+
+def test_sensitive_and_truncated_labels(tmp_path, capsys):
+    from omc_pipeline_history import display
+    path, report = fixture(tmp_path)
+    base = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(base.read_bytes())
+    check = basis['checks'][0]
+    check.update(target='응답 {"access_token": "demo-only"}', method="debug 'password': 'demo-only'",
+                 target_version='Bearer\u200bdemo-only', pass_condition='A'*120 + ' 제외')
+    report['basis_sha256'] = guard._basis_digest(basis)
+    report['checks']['tests']['definition_sha256'] = guard._check_digest(check)
+    put(path, report)
+    put(base, basis)
+    view = show(tmp_path)
+    assert 'demo-only' not in str(view)
+    assert view['truncated_fields'] == ['expected'] and view['review_required']
+    assert view['next'] == 'review_reference' and len(view['expected']) == 120
+    assert call(tmp_path, 'find', '--session-id', 's')['items'][0]['review_required']
+    display(view)
+    text = capsys.readouterr().out
+    assert 'demo-only' not in text and '축약된 항목 expected' in text
+
+
+def test_install_and_text(tmp_path):
+    script = Path(__file__).with_name('install.py')
+    subprocess.run([sys.executable, '-B', str(script), '--target', str(tmp_path)], check=True, capture_output=True)
+    fixture(tmp_path)
+    cmd = [sys.executable, '-B', str(tmp_path/'scripts/omc.py'), 'state', 'verification', 'show', '--ref', REF]
+    out = subprocess.check_output(cmd, cwd=tmp_path, text=True)
+    assert '목록 갱신' in out and 'private' not in out and '미확인' in out
+
+
+def test_generation_env(tmp_path, monkeypatch):
+    fixture(tmp_path)
+    monkeypatch.setenv('OMC_EDIT_RESUME_CONTEXT', 'stale')
+    assert show(tmp_path, code=1)['reason'] == 'unsupported_generation'
+
+
+def test_malformed_claim_is_not_interpreted_as_success(tmp_path):
+    path, report = fixture(tmp_path)
+    report['checks']['tests']['evidence'] = '0 tests'
+    put(path, report)
+    v = show(tmp_path)
+    assert v['evidence_status'] == 'reported' and v['test_count'] is None
+    assert '실행 수 미확인' in subprocess.check_output(
+        [sys.executable,'-B',str(Path(__file__).with_name('omc.py')),'state','verification',
+         'show','--target',str(tmp_path),'--ref',REF], text=True)
+
+
+def test_missing_basis_is_distinct(tmp_path):
+    fixture(tmp_path)
+    (tmp_path/'.omc/verification-bases/s/1.json').unlink()
+    assert show(tmp_path, code=1)['reason'] == 'basis_missing'
+
+
+@pytest.mark.parametrize('dual,defect', [(False, None), (True, None), (True, 'bundle'),
+                                         (True, 'inputs'), (True, 'origin')])
+def test_visual_history(tmp_path, dual, defect):
+    import omc_visual_check as visual
+    from PIL import Image, ImageDraw
+    key = visual.CHECK_ID
+    profile = dict(task_profile=visual.AD_PROFILE, run_id='run') if dual else {}
+    path, report = fixture(tmp_path, [key], **profile)
+    base = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(base.read_bytes())
+    (tmp_path/'builder').write_bytes(b'build')
+    policy = dict(schema_version='omc-visual-policy/v1', criteria=visual.CRITERIA, dprs=[1,2],
+                  variants=visual.VARIANTS, images_per_variant=2,
+                  builder_inputs={'builder':visual.sha(b'build')})
+    if dual:
+        put(tmp_path/'.omc/visual-requirement.json', dict(profile=visual.AD_PROFILE, run_id='run', policy=policy))
+    pin = visual.sha(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode())
+    item = report['checks'][key]
+    refs = []
+    for dpr in range(1, 3 if dual else 2):
+        directory = tmp_path/'.omc'/str(dpr)
+        directory.mkdir()
+        screen = directory/'screen.png'
+        capture = directory/'capture.json'
+        img = Image.new('RGB', (1440*dpr,1000*dpr), 'white')
+        draw = ImageDraw.Draw(img)
+        rows = []
+        for i, name in enumerate(visual.VARIANTS):
+            x = i * 50
+            draw.rectangle((x*dpr, 0, (x+40)*dpr-1, 40*dpr-1), outline=(230,230,230), width=dpr)
+            draw.rectangle(((x+17)*dpr, 17*dpr, (x+23)*dpr, 23*dpr), fill=tuple(visual.CRITERIA['marker_rgb']))
+            rows.append(dict(id=name, rect=dict(x=x,y=0,width=40,height=40),
+                             images=[dict(complete=True,width=1)]*2))
+        img.save(screen)
+        m = dict(schema_version='omc-visual-manifest/v1', dpr=dpr, images_per_variant=2,
+                 url='http://localhost/index.html', bundle_url='http://localhost/bundle.js',
+                 bundle_path='bundle.js', bundle_sha256='b'*64, build_inputs=dict(policy['builder_inputs']), run_id='run',policy_sha256=pin)
+        if dpr == 2:
+            if defect == 'bundle':
+                m['bundle_sha256'] = 'c'*64
+            elif defect == 'inputs':
+                m['build_inputs']['extra'] = 'd'*64
+            elif defect == 'origin':
+                m['bundle_url'] = 'https://example.invalid/bundle.js'
+        cap = dict(dpr=dpr, url=m['url'], bundle_hashes=[m['bundle_sha256']], first=rows,
+                   before=rows, after=rows, viewport=dict(width=1440,height=1000))
+        put(capture, cap)
+        artifact = directory/'report.json'
+        manifest = json.dumps(m)
+        put(artifact, dict(schema_version='omc-visual-report/v1', target=str(tmp_path), criteria=visual.CRITERIA,
+                           manifest_raw=manifest, manifest_sha256=visual.sha(manifest.encode()),
+                           code_snapshot_sha256=item['code_snapshot_sha256'],
+                           variants=visual.judge(m, cap, screen), status='passed',
+                           evidence_hashes={p.name:visual.sha(p.read_bytes()) for p in (capture, screen)}))
+        refs.append(dict(path=str(artifact.relative_to(tmp_path)), sha256=visual.sha(artifact.read_bytes())))
+    if dual:
+        basis['checks'][0]['visual_policy'] = policy
+        report['visual_result_set'] = dict(schema_version='omc-visual-result-set/v1',
+                                           run_id='run', policy_sha256=pin, reports=refs,
+                                           code_snapshot_sha256=item['code_snapshot_sha256'])
+    else:
+        basis['checks'][0]['visual_manifest_sha256'] = visual.sha(manifest.encode())
+        item.update(report_file=refs[0]['path'], report_sha256=refs[0]['sha256'])
+    put(base, basis)
+    item['definition_sha256'] = guard._check_digest(basis['checks'][0])
+    report['basis_sha256'] = guard._basis_digest(basis)
+    put(path, report)
+    ref = 'pipeline:s:' + key
+    if defect:
+        assert show(tmp_path, ref, 1)['reason'] == 'receipt_mismatch'
+        return
+    assert show(tmp_path, ref)['evidence_status'] == 'receipt_verified'
+    assert call(tmp_path, 'find', '--session-id', 's')['items'][0]['judgment_scope'] == 'stored_pixels'
+    if dual:
+        refs.pop()
+        put(path, report)
+    else:
+        screen.write_bytes(b'changed')
+    assert show(tmp_path, ref, 1)['result'] == 'unknown'
+
+
+def test_unrelated_note_link_does_not_block_pipeline(tmp_path):
+    fixture(tmp_path)
+    directory = tmp_path/'.omc/state'
+    directory.mkdir()
+    (directory/'verification-notes').symlink_to(tmp_path)
+    assert show(tmp_path)['result'] == 'passed'
+
+def test_required_review_before_cutoff(tmp_path, capsys):
+    from omc_pipeline_history import display
+    path, report = fixture(tmp_path, [f'c{i}' for i in range(22)])
+    base = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(base.read_bytes())
+    for check in basis['checks'][10:]:
+        check['pass_condition'] = 'A'*121
+        report['checks'][check['id']]['definition_sha256'] = guard._check_digest(check)
+    report['basis_sha256'] = guard._basis_digest(basis)
+    put(path, report)
+    put(base, basis)
+    out = call(tmp_path, 'find', '--session-id', 's')
+    assert out['items'][0]['ref'] == 'pipeline:s:c10'
+    assert out['items'][-1]['ref'] == 'pipeline:s:c19'
+    assert out['review_required_count'] == 12 and out['omitted_review_required'] == 2
+    display(out)
+    assert '검토 필요 12' in capsys.readouterr().out
+    assert call(tmp_path, 'find', '--session-id', 's', '--all')['omitted_review_required'] == 0
+
+
+@pytest.mark.parametrize('value', [
+    json.dumps(['login', '--password', 'DEMO_ONLY']),
+    json.dumps({'body': json.dumps(['login', '--access-token', 'DEMO_ONLY'])}),
+    r'{"args":["--pass\u0077ord","DEMO_ONLY"]}',
+    r'{"access_\u0074oken":"DEMO_ONLY"}',
+    'login --password DEMO_ONLY', 'cmd --access-token DEMO_ONLY', '--api-key=DEMO_ONLY',
+    json.dumps({'body': json.dumps({'access_token': 'DEMO_ONLY'})}),
+    'login --pass\u200bword DEMO_ONLY', 'cmd --client-secret DEMO_ONLY',
+])
+def test_secret_forms(value):
+    from omc_pipeline_history import _labels
+    from omc_verification import text
+    assert _labels(dict(target=value, method='m', pass_condition='p', target_version='v'))['target'] == '[redacted]'
+    with pytest.raises(ValueError):
+        text(value)
+
+def test_argv_cli_redaction(tmp_path):
+    from test_omc_verification import BASE
+    argv = json.dumps(['login', '--password', 'DEMO_ONLY'])
+    result = call(tmp_path, 'record', '--stdin', data=dict(BASE, action=argv), code=2)
+    assert 'DEMO_ONLY' not in str(result)
+    path, report = fixture(tmp_path)
+    base = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(base.read_bytes())
+    check = basis['checks'][0]
+    check.update(method=argv, target=json.dumps(['login', '--user', 'demo']))
+    report['basis_sha256'] = guard._basis_digest(basis)
+    report['checks']['tests']['definition_sha256'] = guard._check_digest(check)
+    put(path, report)
+    put(base, basis)
+    view = show(tmp_path)
+    assert view['method'] == '[redacted]' and view['target'] == check['target']
+    assert view['review_required'] and 'DEMO_ONLY' not in str(view)
+
+
+def test_structured_label_bounds_and_duplicate_keys():
+    from omc_verification import sensitive
+    assert not sensitive('{"args": ["login", "--help"], "meta": {"count": 2}}')
+    assert sensitive(r'{"args":["--pass\u0077ord","demo"],"args":[]}')
+    assert sensitive('[' * 20 + '0' + ']' * 20)
+    assert sensitive('["' + 'a' * 65536 + '"]')

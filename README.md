@@ -32,6 +32,24 @@ python3 scripts/omc.py state verification show --ref note:ID --json
 
 검색은 일치한 검색어 수를 우선하고 같은 범위에서는 충돌과 실패를 먼저 보여줍니다. 검색 후보는 근거를 검사하기 전이므로 `show`로 확인하세요. Git에 노출될 수 있거나 이미 추적 중인 메모가 있으면 저장이 중단됩니다. `python3 scripts/omc_doctor.py --target .`으로 제외 상태를 확인하세요.
 
+## Pipeline 검증 이력 조회
+
+프로젝트의 기존 세션 ID로 조회합니다. 아래 SESSION과 CHECK를 실제 ID로 바꾸세요.
+
+```sh
+python3 scripts/omc.py state verification find --session-id SESSION
+python3 scripts/omc.py state verification find --session-id SESSION --all --json
+python3 scripts/omc.py state verification show --ref pipeline:SESSION:CHECK --json
+```
+
+기본 목록에는 상태별 합계와 미확인·실패·차단·미실행·통과 순으로 최대 10개가 표시됩니다. 같은 판정에서는 검토가 필요한 항목부터 보여 줍니다. `review_required_count`는 전체 검토 대상 수이고 `omitted_review_required`는 그중 목록에서 생략한 수입니다. `reported`는 보고서에 적힌 결과입니다. `receipt_verified`는 당시 고정 Jest 정책이나 저장된 시각 검증 근거를 대조했다는 뜻입니다. 기존 실패를 허용하는 회귀 정책에서는 통과해도 `failed_count`가 0보다 클 수 있습니다. 실행 수를 알 수 없으면 `test_count`는 null입니다.
+
+`find`와 `show`의 JSON에서 `judgment_scope`는 기준 대비 회귀 검사(`baseline_regression`), 저장된 화면 검사(`stored_pixels`), 범위 미확인(null)을 구분합니다. `show`는 민감값이 감지된 필드를 가리고 120자를 넘겨 줄인 필드 이름을 `truncated_fields`에 표시합니다. `review_required`가 참이면 원래 승인 기준과 근거를 확인하세요.
+
+명령 인자가 JSON 배열이나 중첩 문자열로 기록된 경우에도 민감한 옵션을 검사합니다. 감지한 값이 포함된 이력 필드는 전체를 가리고 검증 메모 입력은 거부합니다. 자동 검사에만 의존하지 말고 기록 전에 실제 인증 정보를 제거하세요.
+
+필수 근거가 없거나 보고서와 다르면 `result=unknown`과 `review_reference`가 표시됩니다. 현재 코드·배포·작업 완료 여부는 별도로 확인하세요. 세션 목록이 비어 있으면 종료 코드 0, 지정 항목 누락이나 불완전한 결과는 1, 잘못된 입력은 2입니다. 이 명령은 테스트를 실행하거나 기록을 저장하지 않습니다.
+
 ## 장기 결정 조회와 기록
 
 작업을 이어갈 때는 WIP에 진행 상황과 결정 ID를 남깁니다. 반복되는 실수와 예방 방법은 Lesson에 기록합니다. 여러 작업에서 다시 참조할 선택과 이유는 명시적으로 요청받았을 때만 프로젝트의 `.omc/decisions/<id>.json`에 남깁니다. WIP 메모나 AI 추측은 자동으로 장기 결정이 되지 않습니다. 기록은 참고 자료이며 명령 실행이나 승인 근거로 사용하지 않습니다. 비밀 정보나 대화 원문을 넣지 마세요.

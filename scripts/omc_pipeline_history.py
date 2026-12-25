@@ -1,0 +1,377 @@
+"""Read an explicit Pipeline Guard report without evaluating a completion gate."""
+from __future__ import annotations
+
+from collections import Counter
+import hashlib
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+
+import omc_pipeline_guard as guard
+from omc_verification import ERRORS, require, sensitive
+from omc_lesson import _short
+
+ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
+HASH = re.compile('[a-f0-9]{64}')
+INVALID = ERRORS + (AttributeError, IndexError, ImportError, ArithmeticError)
+ORDER = ('unknown', 'failed', 'blocked', 'unrun', 'passed')
+
+
+def _unique(pairs):
+    value = dict(pairs)
+    require(len(value) == len(pairs))
+    return value
+
+
+def _decode(raw):
+    def invalid(_):
+        raise ValueError('nonfinite')
+    value = json.loads(raw, object_pairs_hook=_unique, parse_constant=invalid)
+    require(isinstance(value, dict))
+    return value
+
+
+def _labels(definition):
+    labels = {}
+    truncated = []
+    for field in ('target', 'method', 'expected', 'target_version'):
+        value = definition['pass_condition' if field == 'expected' else field]
+        clean = ''.join(c if c.isprintable() else ' ' for c in value)
+        if sensitive(value):
+            labels[field] = '[redacted]'
+        else:
+            labels[field] = _short(clean, 120)
+            if labels[field] != clean:
+                truncated.append(field)
+    return dict(labels, truncated_fields=truncated)
+
+
+def _latest(root, sid):
+    # _load_approved_basis follows paths and reads unbounded text. Use its schema
+    # validator after the same no-follow traversal used by state status instead.
+    directory = guard._basis_path(root, sid)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        for part in directory.relative_to(root).parts:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        names = [n for n in os.listdir(fd) if n.endswith('.json')]
+    finally:
+        os.close(fd)
+    if not names:
+        raise FileNotFoundError('basis_missing')
+    require(all(re.fullmatch(r'[1-9][0-9]{0,17}\.json', n) for n in names))
+    return max(int(n[:-5]) for n in names)
+
+
+def _unknown(reason, status='incomplete'):
+    return dict(status=status, reason=reason, result='unknown', next='review_reference',
+                review_required=True, evidence_status='unavailable')
+
+
+class _ReceiptReads:
+    """Replay preflighted evidence. Retain only digests for large tools."""
+    def __init__(self, history, policy):
+        self.history = history
+        self.baseline = Path(policy['tools']['baseline_tests']['path'])
+        self.baseline_bytes = None
+        self.digests = {}
+
+    def read(self, path):
+        if path == self.baseline and path not in self.history.inputs:
+            if self.baseline_bytes is None:
+                self.baseline_bytes = path.read_bytes()
+            return self.baseline_bytes
+        return self.history._input(path)
+
+    def digest(self, path):
+        if path not in self.digests:
+            if path in self.history.inputs or path == self.baseline:
+                raw = self.read(path)
+            else:
+                raw = path.read_bytes()
+            self.digests[path] = hashlib.sha256(raw).hexdigest()
+        return self.digests[path]
+
+
+class PipelineHistory:
+    """One command's immutable input snapshot, keyed by explicit session and check."""
+
+    def __init__(self, root, read):
+        self.root = root
+        self.read = read
+        self.inputs = {}
+        self.sessions = {}
+        self.items = {}
+
+    def _input(self, path):
+        if path not in self.inputs:
+            self.inputs[path] = self.read(path, self.root)
+        raw = self.inputs[path]
+        if raw is None:
+            raise FileNotFoundError(path)
+        return raw
+
+    def _raw(self, name, pin=None):
+        path = Path(name)
+        require(path.parts and not path.is_absolute() and '..' not in path.parts
+                and '.git' not in path.parts and path.as_posix() == name)
+        raw = self._input(self.root / path)
+        if pin is not None:
+            require(hashlib.sha256(raw).hexdigest() == pin)
+        return raw
+
+    def _bound(self, ref):
+        require(HASH.fullmatch(ref['sha256']))
+        return self._raw(ref['path'], ref['sha256'])
+
+    def _load(self, sid):
+        if os.environ.get('OMC_EDIT_RESUME_CONTEXT'):
+            return _unknown('unsupported_generation')
+        try:
+            raw = self._raw(f'.omc/verification/{sid}.json')
+        except FileNotFoundError:
+            return _unknown('report_missing', 'absent')
+        try:
+            report = _decode(raw)
+        except INVALID:
+            return _unknown('invalid_report')
+        if 'edit_resume' in report:
+            return _unknown('unsupported_generation')
+        try:
+            revision = _latest(self.root, sid)
+        except FileNotFoundError:
+            return _unknown('basis_missing')
+        basis = guard._validate_basis(_decode(self._raw(
+            f'.omc/verification-bases/{sid}/{revision}.json')), sid)
+        definitions = {c['id']: c for c in basis['checks']}
+        require(all(ID.fullmatch(key) for key in definitions))
+        require(report['session_id'] == sid and basis['revision'] == revision
+                and report['basis_sha256'] == guard._basis_digest(basis)
+                and isinstance(report['checks'], dict) and report['checks'].keys() == definitions.keys())
+        return dict(status='found', basis=basis, report=report, definitions=definitions)
+
+    def session(self, sid):
+        require(ID.fullmatch(sid))
+        if sid not in self.sessions:
+            try:
+                self.sessions[sid] = self._load(sid)
+            except INVALID:
+                self.sessions[sid] = _unknown('invalid_session_or_basis')
+        return self.sessions[sid]
+
+    def _preflight_policy(self, policy):
+        # The existing receipt verifier re-hashes frozen tools outside the checkout.
+        # Reject special files, arbitrary large inputs and unbounded pin inventories.
+        tools = policy['tools']
+        paths = [Path(ref['path']) for ref in tools.values()]
+        paths.extend(Path(name) for name in policy.get('oracle_pins', {}))
+        if 'visual' in policy:
+            paths.append(Path(policy['visual']['playwright_module']) / 'package.json')
+        require(len(paths) <= 64)
+        for path in paths:
+            require(path.is_absolute() and path.is_file() and not path.is_symlink()
+                    and path.stat().st_size <= 256 * 1024 * 1024)
+        if 'visual_requirement' in policy:
+            requirement = _decode(self._bound(policy['visual_requirement']))
+            self._builder_inputs(requirement['policy'])
+
+    def _builder_inputs(self, policy):
+        inputs = policy['builder_inputs']
+        require(isinstance(inputs, dict) and 0 < len(inputs) <= 64)
+        for name, pin in inputs.items():
+            require(HASH.fullmatch(pin))
+            self._raw(name, pin)
+
+    def _tests(self, basis, item):
+        import omc_validation_command as commands
+        ref = item.get('validation_receipt')
+        if not ref:
+            raise FileNotFoundError
+        pin = basis['validation_commands_policy_sha256']
+        require(HASH.fullmatch(pin))
+        policy = _decode(self._raw(commands.POLICY, pin))
+        require(policy['session_id'] == basis['session_id'] and policy['arm'] == 'omc-kit'
+                and policy['run_id'] == basis['run_id'])
+        self._preflight_policy(policy)
+        receipt = _decode(self._bound(ref))
+        require(receipt['profile'] == 'tests' and receipt['before'] == receipt['after']
+                == item['code_snapshot_sha256'])
+        folder = Path(ref['path']).parent
+        for stream in ('stdout', 'stderr'):
+            self._bound(receipt[stream])
+        require(set(receipt['artifacts']) == {'jest'})
+        jest = receipt['artifacts']['jest']
+        require(jest['path'] == str(folder / 'jest.json'))
+        counts = _decode(self._bound(jest))
+        # Reuse the frozen policy's tool pins, invocation and Jest judgment.
+        verified = commands.validate_receipt(self.root, ref, pin, 'tests', historical=True,
+                                             reads=_ReceiptReads(self, policy))
+        require(verified == receipt and verified['status'] == item['status']
+                and verified['status'] in ('passed', 'failed'))
+        total = counts['numTotalTests']
+        require(type(total) is int and total > 0 and type(counts['numFailedTests']) is int)
+        return dict(test_count=total, failed_count=counts['numFailedTests'],
+                    judgment_scope='baseline_regression')
+
+    def _visual(self, basis, record, definition, item):
+        import omc_visual_check as visual
+        policy = definition.get('visual_policy')
+        snapshot = item['code_snapshot_sha256']
+        require(HASH.fullmatch(snapshot))
+        if policy is not None or basis.get('task_profile') == visual.AD_PROFILE:
+            requirement = _decode(self._raw('.omc/visual-requirement.json'))
+            require(requirement['policy'] == policy and requirement['run_id'] == basis['run_id']
+                    and basis['task_profile'] == visual.AD_PROFILE)
+            self._builder_inputs(policy)
+            visual.validate_requirement(self.root, requirement, read=self._input)
+            pin = visual.sha(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode())
+            group = record['visual_result_set']
+            require(group['schema_version'] == 'omc-visual-result-set/v1'
+                    and group['policy_sha256'] == pin and group['run_id'] == basis['run_id']
+                    and group['code_snapshot_sha256'] == snapshot and len(group['reports']) == 2)
+            refs = group['reports']
+        else:
+            require('visual_result_set' not in record)
+            refs = [dict(path=item['report_file'], sha256=item['report_sha256'])]
+        seen, results = set(), []
+        build = None
+        for ref in refs:
+            report = _decode(self._bound(ref))
+            manifest_raw = report['manifest_raw'].encode()
+            require(report['schema_version'] == 'omc-visual-report/v1'
+                    and report['target'] == str(self.root) and report['criteria'] == visual.CRITERIA
+                    and report['code_snapshot_sha256'] == snapshot
+                    and report['manifest_sha256'] == visual.sha(manifest_raw))
+            manifest = _decode(manifest_raw)
+            visual.validate_manifest(manifest)
+            require(manifest['dpr'] not in seen and HASH.fullmatch(manifest['bundle_sha256'])
+                    and all(HASH.fullmatch(v) for v in manifest['build_inputs'].values()))
+            identity = (manifest['bundle_sha256'], manifest['build_inputs'])
+            require(build is None or build == identity)
+            build = identity
+            seen.add(manifest['dpr'])
+            if policy is None:
+                require(definition['visual_manifest_sha256'] == report['manifest_sha256'])
+            else:
+                require(manifest['policy_sha256'] == pin and manifest['run_id'] == basis['run_id']
+                        and manifest['images_per_variant'] == policy['images_per_variant']
+                        and all(manifest['build_inputs'].get(k) == v for k,v in policy['builder_inputs'].items()))
+            parent = Path(ref['path']).parent
+            hashes = report['evidence_hashes']
+            require(set(hashes) == {'screen.png', 'capture.json'})
+            def artifact(name):
+                return self._bound(dict(path=str(parent/name), sha256=hashes[name]))
+            screen = artifact('screen.png')
+            # Check PNG dimensions before the shared pixel oracle decodes the image.
+            dpr = manifest['dpr']
+            require(screen[:8] == b'\x89PNG\r\n\x1a\n' and screen[12:16] == b'IHDR'
+                    and int.from_bytes(screen[16:20], 'big') == 1440*dpr
+                    and int.from_bytes(screen[20:24], 'big') == 1000*dpr)
+            rows = visual.judge(manifest, _decode(artifact('capture.json')), BytesIO(screen))
+            require(rows == report['variants'] and [r['id'] for r in rows] == visual.VARIANTS
+                    and visual.overall(rows) == report['status'])
+            results.append(report)
+        require(item['status'] in ('passed', 'failed') and visual.overall(results) == item['status'])
+        return dict(judgment_scope='stored_pixels')
+
+    def _assess(self, session, key):
+        from omc_visual_check import CHECK_ID
+        basis, report = session['basis'], session['report']
+        definition = session['definitions'][key]
+        item = report['checks'][key]
+        require(isinstance(item, dict) and item['definition_sha256'] == guard._check_digest(definition))
+        status = item['status']
+        require(status in ORDER[1:] and isinstance(item['evidence'], str))
+        if status == 'passed':
+            require(item['evidence'].strip() and HASH.fullmatch(item['code_snapshot_sha256']))
+        view = dict(status='found', reported_result=status, result=status, evidence_status='reported',
+                    review_required=False, evidence_present=bool(item['evidence'].strip()),
+                    next='check_environment' if status == 'passed' else 'rerun_scope',
+                    **_labels(definition))
+        if view['truncated_fields'] or '[redacted]' in view.values():
+            view.update(review_required=True, next='review_reference')
+        try:
+            if key == 'tests' and 'validation_commands_policy_sha256' in basis:
+                view.update(self._tests(basis, item))
+            elif key == CHECK_ID:
+                view.update(self._visual(basis, report, definition, item))
+            elif 'validation_receipt' in item:
+                view.update(_unknown('unsupported_receipt'))
+                return view
+            else:
+                return view
+            view['evidence_status'] = 'receipt_verified'
+        except FileNotFoundError:
+            view.update(_unknown('receipt_missing'))
+        except INVALID:
+            view.update(_unknown('receipt_mismatch'))
+        return view
+
+    def show(self, sid, key):
+        require(ID.fullmatch(key))
+        session = self.session(sid)
+        if (sid, key) not in self.items:
+            if session['status'] != 'found':
+                item = session
+            elif key not in session['definitions']:
+                item = _unknown('check_missing', 'absent')
+            else:
+                try:
+                    item = self._assess(session, key)
+                except INVALID:
+                    item = _unknown('invalid_check')
+            self.items[sid, key] = dict(dict(ref=f'pipeline:{sid}:{key}', source='pipeline_record',
+                                             test_count=None, failed_count=None, judgment_scope=None, evidence_file='not_provided',
+                                             execution_code_match='unknown', environment_match='unknown'), **item)
+        result = self.items[sid, key].copy()
+        if 'truncated_fields' in result:
+            result['truncated_fields'] = result['truncated_fields'].copy()
+        return result
+
+    def find(self, sid, all_items=False):
+        session = self.session(sid)
+        if session['status'] != 'found':
+            return dict(session, items=[], counts={}, omitted=0,
+                        review_required_count=0, omitted_review_required=0)
+        rows = []
+        for key in session['definitions']:
+            item = self.show(sid, key)
+            rows.append({name: item[name] for name in (
+                'ref', 'result', 'status', 'evidence_status', 'test_count', 'failed_count',
+                'judgment_scope', 'review_required')})
+        rows.sort(key=lambda row: (ORDER.index(row['result']), not row['review_required']))
+        counts = Counter(r['result'] for r in rows)
+        limit = len(rows) if all_items else 10
+        return dict(status='incomplete' if counts['unknown'] else 'found', counts=dict(counts),
+                    review_required_count=sum(row['review_required'] for row in rows),
+                    omitted_review_required=sum(row['review_required'] for row in rows[limit:]),
+                    items=rows[:limit], omitted=max(0, len(rows)-limit))
+
+
+def display(result):
+    print('Pipeline 검증 기록', result['status'], '· 현재 코드와 환경 일치 여부 미확인')
+    if 'items' in result:
+        print('판정별 건수', result['counts'], '생략', result['omitted'], '· 실행 수 미표시 항목은 건수 미확인')
+        print('검토 필요', result['review_required_count'], '그중 생략', result['omitted_review_required'])
+    for row in result.get('items', [result]):
+        print(row['ref'], '과거 판정', row['result'], row['evidence_status'])
+        if row.get('review_required'):
+            print('원본 검토 필요')
+        if 'target' in row:
+            print('대상', row['target'], '방법', row['method'], '버전', row['target_version'])
+            print('통과 조건', row['expected'], '다음 확인', row['next'])
+            if row['truncated_fields']:
+                print('축약된 항목', ', '.join(row['truncated_fields']), '· 승인 기준 원문 확인 필요')
+        if row.get('judgment_scope') == 'stored_pixels':
+            print('저장된 픽셀 기준 판정')
+        if row.get('test_count') is not None:
+            print('기준 대비 회귀 판정 · 전체', row['test_count'], '실패', row['failed_count'])
+        elif 'items' not in result:
+            print('실행 수 미확인')
+    if result.get('reason'):
+        print('확인 필요', result['reason'])

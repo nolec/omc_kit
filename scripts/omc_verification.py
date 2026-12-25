@@ -24,7 +24,8 @@ CHOICES = {
 REQUIRED = set(CHOICES) | {"target", "action", "expected", "observed"}
 OPTIONAL = {"paths", "observed_at", "evidence_ref", "supersedes"}
 SECRET = re.compile(
-    r"(?i)\bbearer\s+\S+|(?:password|api[_-]?key|authorization|cookie|token|secret)\s*[:=]\s*\S+"
+    r"(?i)\bbearer\s+\S+|(?:password|api[_-]?key|authorization|cookie|token|secret)[\"']?\s*[:=]\s*\S+"
+    r"|--(?:[\w-]{1,64}[-_])?(?:password|api[_-]?key|authorization|cookie|token|secret)(?=\s|=|[\"']|$)"
     r"|gh[pousr]_\w{20,}|AKIA[A-Z0-9]{16}|-----BEGIN .*PRIVATE KEY-----|sk-[\w-]{20,}"
 )
 ERRORS = (ValueError, OSError, RuntimeError, TypeError, KeyError, OverflowError)
@@ -41,6 +42,8 @@ def register(sub):
     selector = find.add_mutually_exclusive_group(required=True)
     selector.add_argument("--query")
     selector.add_argument("--path")
+    selector.add_argument("--session-id")
+    find.add_argument("--all", action="store_true")
     find.add_argument("--environment", choices=CHOICES["environment"])
     for cmd in (record, show, find):
         cmd.add_argument("--target", type=Path, default=Path.cwd())
@@ -56,9 +59,47 @@ def valid_id(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{32}", value)
 
 
+def _sensitive_text(value):
+    if SECRET.search(value):
+        return True
+    clean = ''.join(c if c.isprintable() else ' ' for c in value).replace('\\', '')
+    compact = ''.join(c for c in value if c.isprintable() and c != '\\')
+    return bool(SECRET.search(clean) or SECRET.search(compact) or SECRET.search(''.join(clean.split())))
+
+
+def sensitive(value):
+    """Inspect arguments and nested JSON before shortening or storing a field."""
+    pending = [(value, 0)]
+    while pending:
+        part, depth = pending.pop()
+        if depth > 12:
+            return True
+        if isinstance(part, tuple):  # Preserve duplicate JSON keys via object_pairs_hook.
+            key, child = part
+            if _sensitive_text(key + '=value'):
+                return True
+            pending.append((child, depth + 1))
+        elif isinstance(part, list):
+            pending.extend((child, depth + 1) for child in part)
+        elif isinstance(part, str):
+            if _sensitive_text(part):
+                return True
+            if part.lstrip().startswith(('[', '{', '"')):
+                if len(part) > 65536:
+                    return True
+                try:
+                    decoded = json.loads(part, object_pairs_hook=list)
+                except json.JSONDecodeError:
+                    continue  # Free-form text was checked above.
+                except (RecursionError, ValueError):
+                    return True
+                pending.append((decoded, depth + 1))
+    return False
+
+
 def text(value):
     require(isinstance(value, str) and 0 < len(value) <= 300 and value.strip()
-            and value.isprintable() and not SECRET.search(value))
+            and value.isprintable() and not sensitive(value))
     value.encode("utf-8")
 
 
@@ -414,11 +455,26 @@ class NoteIndex:
 
 
 def run(args, read):
+    pipeline = False
     try:
         root = args.target.resolve(strict=True)
         folder = root / FOLDER
-        require(root.is_dir() and folder.resolve() == folder)
-        if args.action == "record":
+        require(root.is_dir())
+        if args.action == "find":
+            pipeline = args.session_id is not None
+            require(not (pipeline and args.environment) and (pipeline or not args.all))
+        elif args.action == "show":
+            pipeline = args.ref.startswith("pipeline:")
+        if pipeline:
+            import omc_pipeline_history as history
+            reports = history.PipelineHistory(root, read)
+            if args.action == "show":
+                _, sid, key = args.ref.split(":")
+                result = reports.show(sid, key)
+            else:
+                result = reports.find(args.session_id, args.all)
+        elif args.action == "record":
+            require(folder.resolve() == folder)
             result = record(root, folder, read)
         else:
             index = NoteIndex(root, read)
@@ -431,6 +487,8 @@ def run(args, read):
         print(json.dumps(result, ensure_ascii=False))
     elif "error" in result:
         print(result["error"], file=sys.stderr)
+    elif pipeline:
+        history.display(result)
     elif args.action == "record":
         print(result["ref"])
     else:

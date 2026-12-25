@@ -24,7 +24,7 @@ CRITERIA = {'viewport': [1440, 1000], 'alignment_device_px': 0.01, 'segment': [0
             'claim': 'defined_straight_segments_only', 'ancestor_transforms': 'unsupported'}
 
 
-def validate_policy(root: Path, policy: dict) -> None:
+def validate_policy(root: Path, policy: dict, *, read=Path.read_bytes) -> None:
     """Freeze the oracle and builder, not the source that the task must edit."""
     if (not isinstance(policy, dict) or policy.get('schema_version') != 'omc-visual-policy/v1'
             or policy.get('criteria') != CRITERIA or policy.get('variants') != VARIANTS
@@ -33,7 +33,7 @@ def validate_policy(root: Path, policy: dict) -> None:
             or not isinstance(policy.get('builder_inputs'), dict) or not policy['builder_inputs']):
         raise ValueError('visual_policy_invalid')
     for name, pin in policy['builder_inputs'].items():
-        if sha(local_file(root, name).read_bytes()) != pin:
+        if sha(read(local_file(root, name))) != pin:
             raise ValueError('visual_builder_mismatch')
 
 
@@ -41,11 +41,11 @@ def requirement_path(root: Path) -> Path:
     return root/'.omc/visual-requirement.json'
 
 
-def validate_requirement(root: Path, value: dict) -> None:
+def validate_requirement(root: Path, value: dict, *, read=Path.read_bytes) -> None:
     if (not isinstance(value, dict) or value.get('profile') != AD_PROFILE
             or not isinstance(value.get('run_id'), str) or not value['run_id'].strip()):
         raise ValueError('visual_requirement_missing')
-    validate_policy(root, value.get('policy'))
+    validate_policy(root, value.get('policy'), read=read)
 
 
 def enforce_requirement(root: Path, basis: dict) -> dict | None:
@@ -190,10 +190,14 @@ def sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def local_file(root: Path, name: str) -> Path:
+def validate_build_path(name: str) -> None:
     p = PurePosixPath(name)
     if not name or p.is_absolute() or '..' in p.parts or '\\' in name:
         raise ValueError('invalid_build_path')
+
+
+def local_file(root: Path, name: str) -> Path:
+    validate_build_path(name)
     result = root/name
     result.resolve().relative_to(root.resolve())
     if result.is_symlink() or not result.is_file():
@@ -201,10 +205,8 @@ def local_file(root: Path, name: str) -> Path:
     return result
 
 
-def manifest_value(root: Path, raw: bytes, pin: str) -> dict:
-    if sha(raw) != pin:
-        raise ValueError('visual_manifest_digest_mismatch')
-    m = json.loads(raw)
+def validate_manifest(m: dict) -> None:
+    """Check stored metadata independently of the current checkout."""
     if (m['schema_version'] != 'omc-visual-manifest/v1' or type(m['dpr']) is not int
             or m['dpr'] not in (1, 2) or type(m['images_per_variant']) is not int
             or m['images_per_variant'] < 1 or not m['build_inputs']):
@@ -213,6 +215,16 @@ def manifest_value(root: Path, raw: bytes, pin: str) -> dict:
     if any(u.scheme != 'http' or u.hostname not in {'127.0.0.1', 'localhost'}
            or u.username or u.password or u.fragment for u in urls) or urls[0].netloc != urls[1].netloc:
         raise ValueError('local_fixture_origin_required')
+    validate_build_path(m['bundle_path'])
+    for name in m['build_inputs']:
+        validate_build_path(name)
+
+
+def manifest_value(root: Path, raw: bytes, pin: str) -> dict:
+    if sha(raw) != pin:
+        raise ValueError('visual_manifest_digest_mismatch')
+    m = json.loads(raw)
+    validate_manifest(m)
     for name, expected in m['build_inputs'].items():
         if sha(local_file(root, name).read_bytes()) != expected:
             raise ValueError('build_input_mismatch:' + name)

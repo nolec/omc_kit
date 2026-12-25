@@ -79,12 +79,17 @@ def test_standalone_rendered_documents_reject_bad_requirement(tmp_path,defect):
     assert not accepted
 
 
-def test_frozen_home_manifest_matches_original_git_object():
+@pytest.mark.parametrize('source, archive', [
+    ('scripts/omc_home_observation.py', FROZEN_HOME_INPUT),
+    ('scripts/omc_visual_check.py',
+     'docs/comparison-dashboard/evidence/ad-validation-runtime-v1/core-996d80d/omc_visual_check.py.fixture'),
+])
+def test_frozen_home_manifest_matches_original_git_object(source, archive):
     manifest=json.loads((ROOT/'docs/comparison-dashboard/evidence/ad-validation-runtime-v1/manifest.json').read_text())
-    assert 'scripts/omc_home_observation.py' not in manifest['sources']
-    entry=manifest['sources'][FROZEN_HOME_INPUT]
-    expected=subprocess.check_output(['git','-C',str(ROOT),'show',CORE+':scripts/omc_home_observation.py'])
-    assert (ROOT/FROZEN_HOME_INPUT).read_bytes()==expected
+    assert source not in manifest['sources']
+    entry=manifest['sources'][archive]
+    expected=subprocess.check_output(['git','-C',str(ROOT),'show',CORE+':'+source])
+    assert (ROOT/archive).read_bytes()==expected
     assert entry['sha256']==hashlib.sha256(expected).hexdigest()
     assert 'destination' not in entry
 

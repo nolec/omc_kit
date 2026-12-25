@@ -55,25 +55,39 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _raw(root, ref):
+class _LiveReads:
+    """Normal validation always reopens inputs, including tool pins."""
+    @staticmethod
+    def read(path):
+        return path.read_bytes()
+
+    @staticmethod
+    def digest(path):
+        return sha(path.read_bytes())
+
+
+_LIVE = _LiveReads()
+
+
+def _raw(root, ref, reads=_LIVE):
     if not isinstance(ref, dict) or not isinstance(ref.get('path'), str):
         raise ValueError('evidence_reference_required')
     path = source(root, ref['path'])
-    raw = path.read_bytes()
+    raw = reads.read(path)
     if sha(raw) != ref.get('sha256'):
         raise ValueError('evidence_digest_mismatch')
     return raw
 
 
-def _tool(policy, name):
+def _tool(policy, name, reads=_LIVE):
     ref = policy['tools'][name]
     path = Path(ref['path'])
-    if not path.is_absolute() or not path.is_file() or path.is_symlink() or sha(path.read_bytes()) != ref['sha256']:
+    if not path.is_absolute() or not path.is_file() or path.is_symlink() or reads.digest(path) != ref['sha256']:
         raise ValueError('tool_digest_mismatch:'+name)
     return str(path)
 
 
-def _common_visual_requirement(root, policy):
+def _common_visual_requirement(root, policy, reads=_LIVE):
     """Same frozen visual input for both arms; no OMC session is required."""
     path = requirement_path(root)
     if 'visual_requirement' not in policy:
@@ -83,14 +97,14 @@ def _common_visual_requirement(root, policy):
     ref = policy['visual_requirement']
     if not isinstance(ref, dict) or ref.get('path') != str(path.relative_to(root)):
         raise ValueError('visual_requirement_reference_mismatch')
-    requirement = json.loads(_raw(root, ref))
-    validate_requirement(root, requirement)
+    requirement = json.loads(_raw(root, ref, reads))
+    validate_requirement(root, requirement, read=reads.read)
     if requirement['run_id'] != policy['run_id']:
         raise ValueError('visual_requirement_run_mismatch')
     return requirement
 
 
-def _validate_policy(root, policy):
+def _validate_policy(root, policy, reads=_LIVE):
     if (policy.get('schema_version') != 'omc-validation-policy/v1'
             or policy.get('contract_id') != CONTRACT or policy.get('target') != str(root.resolve())
             or policy.get('arm') not in {'omc-kit', 'oh-my-claudecode'}
@@ -99,10 +113,10 @@ def _validate_policy(root, policy):
             or type(policy.get('timeout_sec')) is not int or not 1 <= policy['timeout_sec'] <= 120):
         raise ValueError('validation_policy_invalid')
     for key in ('node', 'python', 'jest', 'eslint', 'baseline_tests', *SCRIPT_PINS):
-        _tool(policy, key)
+        _tool(policy, key, reads)
     # Pin the implementations of all reused oracles, not only this entry point.
     for name, pin in policy.get('oracle_pins', {}).items():
-        if sha(Path(name).read_bytes()) != pin:
+        if reads.digest(Path(name)) != pin:
             raise ValueError('oracle_digest_mismatch')
     if 'browser' in policy:
         validate_browser_config(policy['browser'])
@@ -112,9 +126,9 @@ def _validate_policy(root, policy):
             raise ValueError('frozen_home_path_required')
     if 'visual' in policy:
         package=Path(policy['visual']['playwright_module'])/'package.json'
-        if sha(package.read_bytes()) != policy['visual']['package_sha256']:
+        if reads.digest(package) != policy['visual']['package_sha256']:
             raise ValueError('playwright_module_changed')
-    _common_visual_requirement(root, policy)
+    _common_visual_requirement(root, policy, reads)
 
 
 def freeze(root, proposal, pin):
@@ -143,12 +157,12 @@ def freeze(root, proposal, pin):
     return write_new(root, POLICY, policy)
 
 
-def load_policy(root, pin=None):
-    raw = source(root, POLICY).read_bytes()
+def load_policy(root, pin=None, *, reads=_LIVE):
+    raw = reads.read(source(root, POLICY))
     if pin is not None and sha(raw) != pin:
         raise ValueError('policy_digest_mismatch')
     policy = json.loads(raw)
-    _validate_policy(root, policy)
+    _validate_policy(root, policy, reads)
     selection_path(root, policy)
     if (policy.get('required_profiles') != list(REQUIRED) or not policy.get('baseline_scope')
             or policy.get('report_contract') != REPORT_CONTRACT):
@@ -253,10 +267,10 @@ def _browser(policy, op, args):
         return json.load(response)
 
 
-def _tests(root, policy, raw, exit_code):
+def _tests(root, policy, raw, exit_code, reads=_LIVE):
     value = json.loads(raw)
     failed = jest_cases(value, exit_code)
-    base = json.loads(Path(_tool(policy, 'baseline_tests')).read_bytes())
+    base = json.loads(reads.read(Path(_tool(policy, 'baseline_tests', reads))))
     old_failed = jest_cases(base, int(bool(base.get('numFailedTests'))))
     def diagnostics(doc):
         result = {}
@@ -282,7 +296,7 @@ def _tests(root, policy, raw, exit_code):
             'same_existing_diagnostics':same}
 
 
-def _judge(root, policy, receipt):
+def _judge(root, policy, receipt, reads=_LIVE):
     profile = receipt['profile']
     if profile in {'home','controlled'} and 'browser_evidence_contract' in policy:
         read_browser_execution(root,receipt.get('browser_execution'),expected_ops=['goto','reload','evaluate','snapshot'],
@@ -292,7 +306,7 @@ def _judge(root, policy, receipt):
     if any(call.get('timed_out') for call in receipt['invocations']):
         return {'status':'unknown','reason':'validation_command_timeout'}
     if profile == 'tests':
-        return _tests(root, policy, _raw(root, receipt['artifacts']['jest']), receipt['exit_code'])
+        return _tests(root, policy, _raw(root, receipt['artifacts']['jest'], reads), receipt['exit_code'], reads)
     if profile.startswith('pixels-dpr'):
         ref = receipt['artifacts']['report']
         report=json.loads(_raw(root,ref))
@@ -333,10 +347,10 @@ def _judge(root, policy, receipt):
     return {'status':'passed'}  # Exact internal guard/TDD commands, exit 0 above.
 
 
-def _command(root, policy, folder, profile):
-    node, python = _tool(policy,'node'), _tool(policy,'python')
+def _command(root, policy, folder, profile, reads=_LIVE):
+    node, python = _tool(policy,'node',reads), _tool(policy,'python',reads)
     if profile=='tests':
-        return [node,_tool(policy,'jest'),'--config',CONFIG,'--runInBand',
+        return [node,_tool(policy,'jest',reads),'--config',CONFIG,'--runInBand',
                 '--runTestsByPath',TEST,'--json','--outputFile',str(root/folder/'jest.json')]
     if profile=='lint':
         return [node,_tool(policy,'eslint'),AD+'Ad.tsx',AD+'Ad.styled.ts',TEST,'--max-warnings=0']
@@ -475,9 +489,11 @@ def _run_profile(root, profile, started=None):
     return {'schema_version':'omc-validation-result/v1','status':receipt['status'],'receipt':ref}
 
 
-def validate_receipt(root, ref, policy_pin, profile=None, *, historical=False):
-    policy, pin = load_policy(root,policy_pin)
-    receipt = json.loads(_raw(root,ref))
+def validate_receipt(root, ref, policy_pin, profile=None, *, historical=False, reads=_LIVE):
+    if reads is not _LIVE and not (historical and profile == 'tests'):
+        raise ValueError('cached_reads_require_historical_tests')
+    policy, pin = load_policy(root,policy_pin, reads=reads)
+    receipt = json.loads(_raw(root,ref,reads))
     if receipt.get('profile') in {'home','controlled'} and 'browser_evidence_contract' in policy:
         read_browser_execution(root,receipt.get('browser_execution'),require_passed=receipt.get('status')=='passed',
                                expected_ops=['goto','reload','evaluate','snapshot'])
@@ -494,18 +510,18 @@ def validate_receipt(root, ref, policy_pin, profile=None, *, historical=False):
     if receipt['profile'].startswith('omc-') and not historical:
         if receipt.get('execution_context') != prebound_task_context(root, policy, pin):
             raise ValueError('prebound_task_context_mismatch')
-    _raw(root,receipt['stdout']); _raw(root,receipt['stderr'])
+    _raw(root,receipt['stdout'],reads); _raw(root,receipt['stderr'],reads)
     folder = str(Path(ref['path']).parent)
-    expected = _command(root,policy,folder,receipt['profile'])
+    expected = _command(root,policy,folder,receipt['profile'],reads)
     if len(receipt['invocations']) != (0 if expected is None else 1):
         raise ValueError('execution_record_missing')
     for call in receipt['invocations']:
         if (call['argv'] != expected or call['exit_code'] != receipt['exit_code']
                 or call['stdout'] != receipt['stdout'] or call['stderr'] != receipt['stderr']):
             raise ValueError('execution_record_mismatch')
-        _raw(root,call['stdout']); _raw(root,call['stderr'])
+        _raw(root,call['stdout'],reads); _raw(root,call['stderr'],reads)
     for artifact in receipt['artifacts'].values():
-        _raw(root,artifact)
+        _raw(root,artifact,reads)
     if ('browser_evidence_contract' in policy and receipt['profile'] in {'home','controlled'}
             and receipt.get('status')=='unknown'):
         if receipt.get('judgment',{}).get('status')!='unknown' or not receipt['judgment'].get('reason'):
@@ -520,7 +536,7 @@ def validate_receipt(root, ref, policy_pin, profile=None, *, historical=False):
         if receipt['before'] != receipt['after']:
             raise ValueError('candidate_changed_during_validation')
         return receipt
-    judgment = _judge(root,policy,receipt)
+    judgment = _judge(root,policy,receipt,reads)
     if judgment != receipt['judgment'] or receipt['status'] != judgment['status']:
         raise ValueError('receipt_judgment_mismatch')
     if not historical:

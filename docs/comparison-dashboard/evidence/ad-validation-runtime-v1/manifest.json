@@ -43,7 +43,7 @@
     "docs/comparison-dashboard/evidence/ad-browser-pair-20261016/provenance.json": {
       "sha256": "303006a3aca7930cf9817b436ac06500f1c804e667f3fb6244aaa96b949f515d"
     },
-    "scripts/omc_visual_check.py": {
+    "docs/comparison-dashboard/evidence/ad-validation-runtime-v1/core-996d80d/omc_visual_check.py.fixture": {
       "sha256": "f61b78850fe9a6db9ff028cda4f6e89548e5a2b91aca7306b611b17e54f46a3a"
     },
     "scripts/test_omc_visual_check.py": {
@@ -79,7 +79,7 @@
     "version": "runtime-surface-acceptance/v2",
     "oracle_commit": "637a9653759cfca9e070450139dfa56cdd67c5d1",
     "fixture_source": "scripts/test_omc_visual_check.py:build_site/test_real_normal_24_combinations/test_real_defects_and_uncertainty",
-    "oracle_source": "scripts/omc_visual_check.py:judge/assess_report",
+    "oracle_source": "docs/comparison-dashboard/evidence/ad-validation-runtime-v1/core-996d80d/omc_visual_check.py.fixture:judge/assess_report",
     "cases": [
       {
         "id": "V1",
