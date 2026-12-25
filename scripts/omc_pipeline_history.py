@@ -48,16 +48,22 @@ def _verifier_kind(session, key):
 def _labels(definition):
     labels = {}
     truncated = []
+    controls = []
     for field in ('target', 'method', 'expected', 'target_version'):
         value = definition['pass_condition' if field == 'expected' else field]
-        clean = ''.join(c if c.isprintable() else ' ' for c in value)
         if sensitive(value):
             labels[field] = '[redacted]'
         else:
-            labels[field] = _short(clean, 120)
-            if labels[field] != clean:
+            labels[field] = _short(value, 120)
+            if labels[field] != value:
                 truncated.append(field)
-    return dict(labels, truncated_fields=truncated)
+            if not value.isprintable():
+                controls.append(field)
+    return dict(labels, truncated_fields=truncated, control_fields=controls)
+
+
+def _requires_label_review(view):
+    return bool(view['truncated_fields'] or view['control_fields'] or '[redacted]' in view.values())
 
 
 def _latest(root, sid):
@@ -368,7 +374,7 @@ class PipelineHistory:
                     review_required=False, evidence_present=bool(item['evidence'].strip()),
                     next='check_environment' if status == 'passed' else 'rerun_scope',
                     **_labels(definition))
-        if view['truncated_fields'] or '[redacted]' in view.values():
+        if _requires_label_review(view):
             view.update(review_required=True, next='review_reference')
         kind = _verifier_kind(session, key)
         try:
@@ -392,7 +398,7 @@ class PipelineHistory:
             view.update(_unknown('receipt_mismatch'))
         return view
 
-    def show(self, sid, key):
+    def show(self, sid, key, *, for_wip=False):
         require(valid_pipeline_id(key))
         session = self.session(sid)
         if (sid, key) not in self.items:
@@ -411,6 +417,12 @@ class PipelineHistory:
         result = self.items[sid, key].copy()
         if 'truncated_fields' in result:
             result['truncated_fields'] = result['truncated_fields'].copy()
+            # Only the WIP renderer quotes controls as complete JSON escapes.
+            if for_wip:
+                result['control_fields'] = result['control_fields'].copy()
+            else:
+                for field in result.pop('control_fields'):
+                    result[field] = ''.join(c if c.isprintable() else ' ' for c in result[field])
         return result
 
     def validate_view(self, view, sid, key):
@@ -428,7 +440,7 @@ class PipelineHistory:
             require(type(total) is int and total > 0 and type(failed) is int and 0 <= failed <= total)
         else:
             require(view['test_count'] is None and view['failed_count'] is None)
-        if view['truncated_fields'] or '[redacted]' in view.values():
+        if _requires_label_review(view):
             require(view['review_required'])
 
     def snapshot_inputs(self, sid, key):

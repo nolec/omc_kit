@@ -236,6 +236,13 @@ def test_redaction_and_cache(tmp_path):
     assert index.show('s', 'tests')['truncated_fields'] == ['target_version']
     assert v['next'] == 'review_reference'
     assert v['target'] == '[redacted]' and v['method'] == 'a b' and len(v['target_version']) == 120
+    from omc_verification import VerificationSnapshots, restore_summaries
+    snapshots = VerificationSnapshots(tmp_path, _status_read_bytes)
+    row = snapshots.snapshot(REF)
+    lines, _ = restore_summaries([(0, row)], snapshots.resolve_many([row]))
+    assert '대상 가림' in lines[0] and '버전 축약' in lines[0]
+    assert 'privatekey' not in lines[0] and 'private log' not in lines[0]
+    assert '다음 review_reference' in lines[0] and '전체 0건' not in lines[0]
 
 
 def test_sensitive_and_truncated_labels(tmp_path, capsys):
@@ -371,6 +378,9 @@ def test_visual_history(tmp_path, dual, defect, monkeypatch):
     before = snapshots.snapshot(ref)
     resolved = snapshots.resolve(before)['view']
     assert resolved['judgment_scope'] == 'stored_pixels' and resolved['test_count'] is None
+    from omc_verification import restore_summaries
+    lines, _ = restore_summaries([(0, before)], snapshots.resolve_many([before]))
+    assert '저장된 화면 판정' in lines[0] and '전체' not in lines[0]
     if dual:
         artifact = tmp_path / refs[1]['path']
         updated = json.loads(artifact.read_bytes())
@@ -397,7 +407,7 @@ def test_visual_history(tmp_path, dual, defect, monkeypatch):
                 patch.setattr(builtins, '__import__', broken_png)
                 fresh = VerificationSnapshots(tmp_path, _status_read_bytes)
                 bad, good = fresh.resolve_many([before, manual])
-                assert bad == dict(next='review_reference', reasons=['검증 모듈 확인 필요'])
+                assert bad == dict(ref=ref, next='review_reference', reasons=['검증 모듈 확인 필요'])
                 assert good == snapshots.resolve(manual)
         for decoder in (None, (), (None, None)):
             with monkeypatch.context() as patch:
@@ -425,7 +435,7 @@ def test_visual_history(tmp_path, dual, defect, monkeypatch):
                         if row is manual:
                             assert result == snapshots.resolve(manual)
                         else:
-                            assert result == dict(next='review_reference', reasons=['검증 모듈 확인 필요'])
+                            assert result == dict(ref=row['ref'], next='review_reference', reasons=['검증 모듈 확인 필요'])
 
         def denied(path, root):
             if path == screen:
@@ -664,7 +674,7 @@ def test_verifier_isolation(tmp_path, monkeypatch, error, module, key):
         snapshots = VerificationSnapshots(tmp_path, _status_read_bytes)
         for row, result in zip(rows, snapshots.resolve_many(rows)):
             if row is bad:
-                assert result == dict(next='review_reference', reasons=['검증 모듈 확인 필요'])
+                assert result == dict(ref=row['ref'], next='review_reference', reasons=['검증 모듈 확인 필요'])
             else:
                 assert result['view']['result'] == 'passed'
         assert snapshots.pipeline.show('s', key)['reason'] == 'verifier_unavailable'
@@ -725,3 +735,57 @@ def test_external_preflight_preserves_file_constraints(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'lstat', denied)
     with pytest.raises(SnapshotReadError):
         history._preflight_policy(policy)
+
+
+def test_installed_mixed_wip_restore(validation, tmp_path):
+    import itertools
+    import os
+    from test_omc_verification import save
+    root, proposal = validation
+    proposal.update(session_id='s', run_id='run')
+    root, pin = freeze(validation)
+    ref = json.loads(cli(root, 'run', '--profile', 'tests').stdout)['receipt']
+    path, report = fixture(root, ['manual', 'tests'], validation_commands_policy_sha256=pin['sha256'],
+                           run_id='run')
+    receipt = json.loads((root/ref['path']).read_text())
+    report['checks']['tests'].update(validation_receipt=ref, code_snapshot_sha256=receipt['after'])
+    put(path, report)
+    note = save(root)
+    install = tmp_path/'installed'
+    install.mkdir()
+    wip = root/'.omc/wip/latest.json'
+    env = dict(os.environ, OMC_PROJECT_ROOT=str(root), OMC_WIP_PATH=str(wip))
+    subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('install.py')),
+                    '--target', str(install)], env=env, check=True, capture_output=True)
+    scripts = install/'scripts'
+    verifier = scripts/'omc_validation_command.py'
+    original = verifier.read_bytes()
+
+    def run(*args):
+        return subprocess.run([sys.executable, '-B', str(scripts/'omc_context_save.py'), *args],
+                              cwd=root, env=env, capture_output=True, text=True, check=True)
+
+    pins = {}
+    for refs in itertools.permutations([note, 'pipeline:s:manual', REF]):
+        flags = [arg for key in refs for arg in ('--verification-ref', key)]
+        run('save', '--remaining', 'keep-work', *flags)
+        rows = json.loads(wip.read_bytes())['verification_refs']
+        assert [row['ref'] for row in rows] == list(refs)
+        for row in rows:
+            assert row['digest'] and row['context_digest']
+            assert pins.setdefault(row['ref'], row) == row
+        verifier.write_text("raise NameError('private-error')")
+        files = [wip, wip.with_name('latest.previous.json'), path, root/'.git/index', root/ref['path']]
+        before = {p: p.read_bytes() for p in files if p.exists()}
+        restored = run('restore')
+        assert {p: p.read_bytes() for p in files if p.exists()} == before
+        assert 'keep-work' in restored.stdout and 'private-error' not in restored.stdout + restored.stderr
+        for number, key in enumerate(refs, 1):
+            label = '미확인 · 검증 모듈 확인 필요 · 다음 review_reference' if key == REF else f'[OMC 판정] {key} · 원본 일치'
+            assert f'#{number} {label}' in restored.stdout
+        verifier.write_bytes(original)
+    run('save', '--remaining', 'latest', '--verification-ref', note)
+    assert '저장한 참조 1건' in run('restore').stdout
+    previous = run('restore', '--previous').stdout
+    assert previous.count('원본 일치') == 3 and '기준 대비 회귀 검사 · 전체' in previous
+    assert '건 중 실패' in previous and 'private log' not in previous

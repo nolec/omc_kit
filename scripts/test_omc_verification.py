@@ -747,7 +747,7 @@ def test_bound_view_note_scope(tmp_path, monkeypatch, field, value):
     else:
         view[field] = value
     monkeypatch.setattr(s, '_show', lambda _: view)
-    assert s.resolve_many([row]) == [dict(next='review_reference', reasons=['unavailable'])]
+    assert s.resolve_many([row]) == [dict(ref=ref, next='review_reference', reasons=['unavailable'])]
 
 
 @pytest.mark.parametrize('kind', ['proof', 'code', 'missing', 'unreadable'])
@@ -808,3 +808,11 @@ def test_snapshot_access_failure_cached(tmp_path):
         assert not isinstance(error.value, PermissionError)
         assert 'private' not in str(error.value)
     assert reads == [tmp_path]
+
+
+def test_restore_quote_boundaries():
+    from omc_verification import _quoted_field
+    value = '"\n#1 [OMC 판정]\u2028\u202e\x1b\x85'
+    quoted, mark = _quoted_field(value, 80)
+    assert len(quoted.splitlines()) == 1 and mark is None and json.loads(quoted) == value
+    assert _quoted_field('a'*90+' token=private', 60) == ('"[redacted]"', '가림')

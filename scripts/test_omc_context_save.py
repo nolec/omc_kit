@@ -551,7 +551,7 @@ def test_restore_extension_isolates_row_in_previous(restore_extension, bad):
     result = _run('restore', '--previous', env=env)
     assert result.returncode == 0 and previous.read_text() == raw
     assert '#1 미확인 · 참조 형식 오류' in result.stdout
-    assert '#2 미확인 · 원본 대조 필요' in result.stdout
+    assert '#2 미확인 · 보고서 또는 항목 누락' in result.stdout
     assert '#3 미확인 · 중복 참조' in result.stdout
     assert 'sk-' not in result.stdout + result.stderr
 
@@ -569,7 +569,7 @@ def test_restore_extension_null_cannot_be_replaced(restore_extension, monkeypatc
     assert '#1 미확인 · 저장 당시 확인 불가' in out and '#2 미확인 · 중복 참조' in out
 
 
-def test_restore_extension_uses_selected_bytes_without_evidence_reads(
+def test_restore_extension_uses_selected_bytes_and_only_selected_report(
         restore_extension, tmp_path, monkeypatch, capsys):
     import omc_context_save
     import omc_state
@@ -581,10 +581,12 @@ def test_restore_extension_uses_selected_bytes_without_evidence_reads(
         return '', ''
 
     monkeypatch.setattr(omc_context_save, '_restore_history', replace_after_read)
-    monkeypatch.setattr(omc_state, '_status_read_bytes', lambda *a: pytest.fail('unexpected read'))
+    reads = []
+    monkeypatch.setattr(omc_state, '_status_read_bytes', lambda path, root: reads.append(path))
     assert omc_context_save.cmd_restore(tmp_path) == 0
+    assert reads == [tmp_path/'.omc/verification/s.json']
     out = capsys.readouterr().out
-    assert '#1 미확인 · 원본 대조 필요' in out and 'keep-work' in out
+    assert '#1 미확인 · 보고서 또는 항목 누락' in out and 'keep-work' in out
     assert 'pipeline:' not in out and 'replacement' not in out
 
 
@@ -685,7 +687,7 @@ def test_preview_quote_partial_header_no_lookup(restore_extension, monkeypatch, 
     assert capsys.readouterr().out.count('\n│ forged') == 3
 
 
-def test_internal_name_error_not_hidden(restore_extension, monkeypatch, tmp_path):
+def test_internal_name_error_isolated_to_verification(restore_extension, monkeypatch, tmp_path, capsys):
     import omc_context_save
     import omc_verification
     wip, _, data = restore_extension
@@ -695,8 +697,9 @@ def test_internal_name_error_not_hidden(restore_extension, monkeypatch, tmp_path
         raise NameError('logic defect')
 
     monkeypatch.setattr(omc_verification, 'parse_ref', broken_logic)
-    with pytest.raises(NameError, match='logic defect'):
-        omc_context_save.cmd_restore(tmp_path)
+    assert omc_context_save.cmd_restore(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert '검증 기록 미확인' in out and 'keep-work' in out and 'logic defect' not in out
 
 
 def test_cache_pressure_same_rows_in_both_orders(tmp_path, wip_fixture):
@@ -801,3 +804,205 @@ def test_wip_verifier_failure_is_local(tmp_path, wip_fixture, monkeypatch, capsy
     assert failed == dict(ref=refs[0], digest=None, context_digest=None)
     snapshots = VerificationSnapshots(tmp_path, lambda *_: pytest.fail('unexpected read'))
     assert snapshots.resolve(failed)['reasons'] == ['unverified_at_save']
+
+
+@pytest.mark.parametrize('fault', ['exception', 'short', 'swapped'])
+def test_restore_batch_failure_preserves_body(tmp_path, wip_fixture, monkeypatch, capsys, fault):
+    import omc_context_save as wip_cli
+    from omc_verification import VerificationSnapshots
+    from test_omc_pipeline_history import fixture
+    fixture(tmp_path, ['first', 'second'])
+    refs = ['pipeline:s:first', 'pipeline:s:second']
+    assert wip_cli.cmd_save(tmp_path, 'decision', 'remaining', 'failed', verification_refs=refs) == 0
+    capsys.readouterr()
+    original = VerificationSnapshots.resolve_many
+    calls = []
+
+    def broken(self, rows):
+        calls.append(1)
+        if fault == 'exception':
+            raise NameError('private-error')
+        results = original(self, rows)
+        return results[:1] if fault == 'short' else results[::-1]
+
+    monkeypatch.setattr(VerificationSnapshots, 'resolve_many', broken)
+    assert wip_cli.cmd_restore(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert calls == [1] and '검증 기록 미확인' in out
+    assert all(text in out for text in ('decision', 'remaining', 'failed'))
+    assert 'private-error' not in out and '원본 일치' not in out
+
+
+def test_restore_batch_warning_and_context(tmp_path, wip_fixture, monkeypatch, capsys):
+    import omc_context_save as cli
+    from test_omc_verification import save
+    from test_omc_pipeline_history import fixture
+    wip, env = wip_fixture
+    proof = tmp_path/'proof'
+    proof.write_text('v1')
+    note = save(tmp_path, evidence_ref='proof')
+    code = save(tmp_path, target='other', paths=['proof'])
+    fixture(tmp_path)
+    assert _save_refs(env, note, code, 'pipeline:s:tests').returncode == 0
+    proof.unlink()
+    before = wip.read_bytes()
+    assert cli.cmd_restore(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert '#1 [OMC 판정] ' + note in out and '근거 파일 누락 · 다음 review_reference' in out
+    assert '#2 [OMC 판정] ' + code in out and '관련 파일 변경 · 다음 rerun_scope' in out
+    assert '#3 [OMC 판정] pipeline:s:tests' in out and out.count('다음 check_environment') == 1
+    assert wip.read_bytes() == before
+    memo = json.loads(before)
+    for row in memo['verification_refs']:
+        row['context_digest'] = '0'*64
+    memo['verification_refs'][2]['digest'] = '0'*64
+    wip.write_text(json.dumps(memo))
+    assert cli.cmd_restore(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert '#1 미확인 · 기록 정정 관계 변경' in out
+    assert '#3 미확인 · 기록 변경 · 검증 기준 또는 항목 구성 변경' in out
+    assert note not in out and 'pipeline:' not in out
+
+
+def test_restore_full_scope_conflicts_and_multiple_reasons(tmp_path, wip_fixture):
+    from test_omc_verification import save
+    _, env = wip_fixture
+    (tmp_path/'code').write_text('old')
+    proof = tmp_path/'proof'
+    proof.write_text('evidence')
+    shared = dict(paths=['code'])
+    refs = [save(tmp_path, **shared, result='failed', evidence_ref='proof'),
+            save(tmp_path, **shared, source='user_reported'), save(tmp_path, **shared)]
+    (tmp_path/'code').write_text('new')
+    proof.unlink()
+    saved = _save_refs(env, *refs)
+    assert saved.returncode == 0
+    for reason in ('근거 파일 누락', '관련 파일 변경', '기록상 미통과'):
+        assert reason in saved.stderr
+    out = _run('restore', env=env).stdout
+    assert out.count('결과 상충') == out.count('다음 review_reference') == 3
+    assert '과거 실패' in out and out.count('과거 통과') == 2
+    assert '다음 rerun_scope' not in out
+    for ref in refs:
+        assert out.count(ref) == 1
+    for reason in ('근거 파일 누락', '관련 파일 변경', '기록상 미통과'):
+        assert reason in out.split('#2 ')[0]
+
+
+@pytest.mark.parametrize('change', ['paths', 'environment', 'action', 'prefix'])
+def test_restore_keeps_distinct_note_scopes(tmp_path, wip_fixture, change):
+    from test_omc_verification import save
+    _, env = wip_fixture
+    (tmp_path/'hidden.py').write_text('x')
+    left = dict(target='a'*90+'b') if change == 'prefix' else {}
+    right = {'paths': dict(paths=['hidden.py']), 'environment': dict(environment='mock'),
+             'action': dict(action='최초 등록'), 'prefix': dict(target='a'*90+'c')}[change]
+    a = save(tmp_path, result='blocked', **left)
+    b = save(tmp_path, observed='"'*100, **right)
+    assert _save_refs(env, a, b).returncode == 0
+    out = _run('restore', env=env).stdout
+    assert '결과 상충' not in out and 'hidden.py' not in out
+    assert out.count('관련 파일 범위 다름') == int(change == 'paths')
+    assert '과거 차단' in out and '축약' in out
+    if change == 'prefix':
+        assert out.count('다음 review_reference') == 2
+    else:
+        assert '다음 rerun_scope' in out and '다음 check_environment' in out
+    observed = [s.strip()[3:] for s in out.splitlines() if s.strip().startswith('관찰 ')]
+    assert len(observed) == 2 and len(observed[-1]) <= 80 and json.loads(observed[-1]).endswith('…')
+
+
+@pytest.mark.parametrize('defect', ['swap', 'invalid'])
+def test_restore_unmatched_binding_and_reason_isolation(tmp_path, wip_fixture, monkeypatch, capsys, defect):
+    import omc_context_save as cli
+    from omc_verification import VerificationSnapshots
+    from test_omc_pipeline_history import fixture
+    fixture(tmp_path, ['first', 'second', 'third'])
+    refs = ['pipeline:s:'+key for key in ('first', 'second', 'third')]
+    assert cli.cmd_save(tmp_path, remaining='keep', verification_refs=refs) == 0
+    capsys.readouterr()
+    original = VerificationSnapshots.resolve_many
+
+    def corrupt(self, rows):
+        results = original(self, rows)
+        if defect == 'swap':
+            results[:2] = results[1::-1]
+        else:
+            results[0]['reasons'] = [['private'], 'private']
+        return results
+
+    wip, _ = wip_fixture
+    data = json.loads(wip.read_bytes())
+    data['verification_refs'][0]['digest'] = '0'*64
+    data['verification_refs'][1]['context_digest'] = '0'*64
+    wip.write_text(json.dumps(data))
+    monkeypatch.setattr(VerificationSnapshots, 'resolve_many', corrupt)
+    assert cli.cmd_restore(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert 'keep' in out and 'private' not in out and all(ref not in out for ref in refs[:2])
+    if defect == 'swap':
+        assert '검증 기록 미확인' in out and '기록 변경' not in out
+    else:
+        assert '원본 확인 필요' in out and '검증 기준 또는 항목 구성 변경' in out and refs[2] in out
+
+
+@pytest.mark.parametrize('also_changed', [False, True])
+def test_restore_independent_unreadable_scope(tmp_path, wip_fixture, also_changed):
+    from test_omc_verification import save
+    _, env = wip_fixture
+    for name in ('file', 'other', 'proof'):
+        (tmp_path/name).write_text('original')
+    ref = save(tmp_path, result='failed', paths=['file', 'other'], evidence_ref='proof')
+    (tmp_path/'file').unlink()
+    (tmp_path/'file').symlink_to(tmp_path/'other')
+    (tmp_path/'proof').unlink()
+    if also_changed:
+        (tmp_path/'other').write_text('changed')
+    saved = _save_refs(env, ref)
+    restored = _run('restore', env=env)
+    assert saved.returncode == restored.returncode == 0
+    for text in (saved.stderr, restored.stdout):
+        for reason in ('근거 파일 누락', '관련 파일 비교 불가', '기록상 미통과'):
+            assert text.count(reason) == 1
+        assert ('검증 기록 이후 관련 파일 변경' in text) == also_changed
+    assert restored.stdout.count('다음 review_reference') == 1
+
+
+def test_restore_pipeline_control_meaning(tmp_path, wip_fixture):
+    import omc_pipeline_guard as guard
+    from test_omc_pipeline_history import fixture, put
+    _, env = wip_fixture
+    path, report = fixture(tmp_path)
+    base = tmp_path/'.omc/verification-bases/s/1.json'
+    basis = json.loads(base.read_bytes())
+    check = basis['checks'][0]
+    method = 'build\ndeploy\u2028#2\x1b'
+    check['method'] = method
+    report['basis_sha256'] = guard._basis_digest(basis)
+    report['checks']['tests']['definition_sha256'] = guard._check_digest(check)
+    put(path, report)
+    put(base, basis)
+    saved = _save_refs(env, 'pipeline:s:tests')
+    restored = _run('restore', env=env)
+    assert saved.returncode == restored.returncode == 0
+    assert '원본 검토 필요' in saved.stderr
+    out = restored.stdout
+    line, = [s.strip() for s in out.splitlines() if s.strip().startswith('방법 "')]
+    assert json.loads(line[3:]) == method and 'build deploy' not in out
+    assert '방법 제어문자' in out and '다음 review_reference' in out
+
+
+def test_restore_same_clipped_labels_different_paths(tmp_path, wip_fixture):
+    from test_omc_verification import save
+    _, env = wip_fixture
+    for name in ('hidden-a', 'hidden-b'):
+        (tmp_path/name).write_text('ok')
+    prefix = 'same'*25
+    a = save(tmp_path, target=prefix+'A', paths=['hidden-a'])
+    b = save(tmp_path, target=prefix+'B', paths=['hidden-b'], result='failed')
+    c = save(tmp_path, target=prefix+'C', paths=['hidden-b'])
+    assert _save_refs(env, a, b, c).returncode == 0
+    out = _run('restore', env=env).stdout
+    assert '결과 상충' not in out and 'hidden-' not in out
+    assert out.count('관련 파일 범위 다름') == 2
+    assert '#1 · #2 관련 파일 범위 다름' in out and '#1 · #3 관련 파일 범위 다름' in out

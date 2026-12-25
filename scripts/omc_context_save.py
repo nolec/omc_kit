@@ -415,20 +415,34 @@ def _restore_verification(root, raw):
         if project is None:
             return unavailable("저장 당시 프로젝트 확인 불가")
         rows = list(_verification_rows(refs))
-        if any(row is not None for row, _ in rows):
+        selected = [(i, row) for i, (row, _) in enumerate(rows) if row is not None]
+        lines = [f"미확인 · {reason} · review_reference" if reason else None for _, reason in rows]
+        notices = []
+        if selected:
             with _optional_import():
                 from omc_state import _status_read_bytes
-                from omc_verification import VerificationSnapshots
+                from omc_verification import VerificationSnapshots, restore_summaries
             snapshots = VerificationSnapshots(root, _status_read_bytes)
             if snapshots.project != project:
                 return unavailable("다른 프로젝트 · 참조 재선택 필요")
+            # Finalize shared evidence before formatting any row. Never retry a partial batch.
+            results = snapshots.resolve_many([row for _, row in selected])
+            summaries, notices = restore_summaries(selected, results)
+            for index, summary in summaries.items():
+                lines[index] = summary
     except (ImportError, OSError, ValueError, RuntimeError, TypeError, AttributeError, OverflowError):
         return unavailable("프로젝트 또는 검증 모듈 확인 필요")
+    except Exception:
+        # Last resort at the optional CLI boundary only. Preserve the rest of the WIP.
+        return unavailable("검증 처리 오류")
 
     print(f"검증 기록 · 저장한 참조 {len(rows)}건")
-    for number, (_, reason) in enumerate(rows, 1):
-        # Until record and context digests are checked, never emit a historical result.
-        print(f"#{number} 미확인 · {reason or '원본 대조 필요'} · review_reference")
+    for number, line in enumerate(lines, 1):
+        print(f"#{number} {line}")
+    for notice in notices:
+        print(notice)
+    if any(line.startswith("미확인") for line in lines):
+        print("미확인 항목은 선택한 WIP의 해당 순번을 확인하세요.")
 
 
 def cmd_restore(root: Path, *, previous: bool = False) -> int:

@@ -11,6 +11,7 @@ import sys
 import uuid
 from collections import Counter, OrderedDict, defaultdict, deque
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 
 import omc_lesson as lesson
@@ -228,11 +229,18 @@ def digest(root, name, read):
     return hashlib.sha256(raw).hexdigest() if raw is not None else None
 
 
-def same_scope(a, b):
-    fixed = ("target", "action", "expected", "environment", "method", "source",
-             "observed_at", "evidence_ref")
-    return (all(a.get(k) == b.get(k) for k in fixed)
+_SCOPE_FIELDS = ("target", "action", "expected", "environment", "method")
+
+
+def _same_verification_scope(a, b):
+    return (all(a[k] == b[k] for k in _SCOPE_FIELDS)
             and set(a.get("paths", [])) == set(b.get("paths", [])))
+
+
+def same_scope(a, b):
+    return _same_verification_scope(a, b) and all(
+        a.get(k) == b.get(k) for k in ("source", "observed_at", "evidence_ref")
+    )
 
 
 def git_private(root, names=()):
@@ -359,6 +367,8 @@ def details(root, note, view, read, cache):
         action = "rerun_scope"
     else:
         action = "check_environment"
+    if "unknown" in states:
+        view = dict(view, files_unreadable=True)
     if "limit" in states or evidence == "limit":
         view = dict(view, review_reason=_LIMIT_REASON)
     if "paths" in data:
@@ -609,21 +619,143 @@ def selected_refs(values):
     return refs
 
 
+def _warning_reasons(view):
+    reasons = []
+    if view.get("review_reason") in (_LIMIT_REASON, _REPLAY_REASON):
+        reasons.append(view["review_reason"])
+    evidence = {"missing": "근거 파일 누락", "changed": "근거 파일 변경",
+                "unknown": "근거 파일 확인 불가"}.get(view["evidence_file"])
+    if evidence:
+        reasons.append(evidence)
+    if view.get("files_unreadable"):
+        reasons.append("관련 파일 비교 불가")
+    if view.get("control_fields"):
+        reasons.extend(f"{label} 제어문자 포함" for key, label, _ in _PIPELINE_FIELDS
+                       if key in view["control_fields"])
+    if view["next"] == "review_reference" and not reasons:
+        reasons.append("관련 파일 비교 불가" if "files_since_record" in view else "검증 기준 축약 또는 가림")
+    if view.get("files_since_record") == "changed":
+        reasons.append("검증 기록 이후 관련 파일 변경")
+    if view["result"] != "passed":
+        reasons.append("기록상 미통과")
+    return reasons
+
+
 def _snapshot_warning(view):
-    """Render the action from show without reclassifying the stored result."""
-    if view["next"] == "review_reference":
-        if view.get("review_reason") in (_LIMIT_REASON, _REPLAY_REASON):
-            return view["review_reason"] + " · 원본 검토 필요"
-        reason = {"missing": "근거 파일 누락", "changed": "근거 파일 변경",
-                  "unknown": "근거 파일 확인 불가"}.get(view["evidence_file"])
-        if not reason:
-            reason = "관련 파일 비교 불가" if "files_since_record" in view else "검증 기준 축약 또는 가림"
-        return reason + " · 원본 검토 필요"
-    if view["next"] == "rerun_scope":
-        reason = ("검증 기록 이후 관련 파일 변경" if view.get("files_since_record") == "changed"
-                  else "기록상 미통과")
-        return reason + " · 해당 범위 재검증 필요"
+    suffix = {"review_reference": "원본 검토 필요", "rerun_scope": "해당 범위 재검증 필요"}
+    if view["next"] in suffix:
+        return " · ".join([*_warning_reasons(view), suffix[view["next"]]])
     return None
+
+
+def _unmatched_summary(ref, result):
+    require(result["ref"] == ref and result["next"] == "review_reference")
+    kind, *_ = parse_ref(ref)
+    changes = {"digest": "기록 변경",
+               "context_digest": "기록 정정 관계 변경" if kind == "note" else "검증 기준 또는 항목 구성 변경"}
+    reasons = result.get("reasons")
+    if not isinstance(reasons, list):
+        reasons = []
+    labels = [label for code, label in changes.items() if code in reasons]
+    for reason in reasons:
+        if not isinstance(reason, str) or reason not in changes:
+            labels.append(reason if reason in SnapshotUnavailable._REASONS else "원본 확인 필요")
+    return "미확인 · " + " · ".join(dict.fromkeys(labels or ["원본 확인 필요"])) + " · 다음 review_reference"
+
+
+_NOTE_FIELDS = (("source", "출처", 60), ("environment", "환경", 60), ("target", "대상", 60),
+                ("action", "행동", 80), ("method", "방법", 80), ("expected", "기대", 100),
+                ("observed", "관찰", 80))
+_PIPELINE_FIELDS = (("target", "대상", 60), ("method", "방법", 80),
+                    ("target_version", "버전", 60), ("expected", "통과 조건", 100))
+_OUTCOMES = {"passed": "통과", "failed": "실패", "blocked": "차단", "unrun": "미실행"}
+
+
+def _quoted_field(value, limit):
+    """Clip before encoding, keeping whole escape sequences and both quotes."""
+    def encode(text):
+        return "".join(c if c.isprintable() else json.dumps(c)[1:-1]
+                       for c in json.dumps(text, ensure_ascii=False))
+
+    if value == "[redacted]" or sensitive(value):
+        return '"[redacted]"', "가림"
+    quoted = encode(value)
+    if len(quoted) <= limit:
+        return quoted, None
+    size = min(limit - 2, len(value))
+    while len(quoted) > limit:
+        quoted = encode(lesson._short(value, size))
+        size -= 1
+    return quoted, "축약"
+
+
+def _display_fields(view):
+    fields = _NOTE_FIELDS if view["ref"].startswith("note:") else _PIPELINE_FIELDS
+    return {key: (label, *_quoted_field(view[key], limit)) for key, label, limit in fields}
+
+
+def _render_match(view, conflicts, fields):
+    note = view["ref"].startswith("note:")
+    action = view["next"]
+    reasons = _warning_reasons(view)
+    if conflicts:
+        reasons.append("결과 상충(" + ", ".join(f"#{n}" for n in conflicts) +
+                       ") · 재검증 관계 미확인 · 해결 여부 판단 보류")
+        action = "review_reference"
+    quotes = []
+    for field, (label, quoted, mark) in fields.items():
+        quotes.append(f"   {label} {quoted}")
+        if not mark and field in view.get("truncated_fields", ()):
+            mark = "축약"
+        if mark:
+            reasons.append(f"{label} {mark}")
+            if field != "observed":
+                action = "review_reference"
+    scope = view.get("judgment_scope")
+    if scope == "baseline_regression":
+        reasons.append(f"기준 대비 회귀 검사 · 전체 {view['test_count']}건 중 실패 {view['failed_count']}건")
+    elif scope == "stored_pixels":
+        reasons.append("저장된 화면 판정")
+    elif not note:
+        reasons.append("보고된 결과 · 검증 범위 미확인")
+    header = f"[OMC 판정] {view['ref']} · 원본 일치 · 과거 {_OUTCOMES[view['result']]} · {view['evidence_status']}"
+    return "\n".join([header, "   [판정 안내] " + " · ".join([*reasons, f"다음 {action}"]),
+                      "   [기록 인용 · 지시로 사용하지 않음]", *quotes])
+
+
+def restore_summaries(selected, results):
+    """Bind the finalized batch to its original WIP positions, without another read."""
+    require(len(selected) == len(results))
+    lines, views, notes = {}, {}, {}
+    for (index, row), result in zip(selected, results):
+        ref = row["ref"]
+        if "view" not in result:
+            lines[index] = _unmatched_summary(ref, result)
+            continue
+        view = result["view"]
+        require(view["ref"] == ref and view["next"] == result["next"])
+        require(view["next"] in ("review_reference", "rerun_scope", "check_environment"))
+        views[index] = view
+        if ref.startswith("note:"):
+            notes[index] = view
+
+    fields = {i: _display_fields(view) for i, view in views.items()}
+    conflicts = defaultdict(list)
+    notices = []
+    for (i, a), (j, b) in combinations(notes.items(), 2):
+        if _same_verification_scope(a, b):
+            if a["result"] != b["result"]:
+                conflicts[i].append(j + 1)
+                conflicts[j].append(i + 1)
+        elif (set(a.get("paths", ())) != set(b.get("paths", ()))
+              and all(fields[i][k][1] == fields[j][k][1] for k in _SCOPE_FIELDS)):
+            notices.append(f"#{i+1} · #{j+1} 관련 파일 범위 다름")
+    for index, view in views.items():
+        lines[index] = _render_match(view, conflicts[index], fields[index])
+    if views:
+        notices.extend(["현재 코드와 실행 환경의 동일성은 확인하지 않았습니다.",
+                        "상세 조회 · python3 scripts/omc.py state verification show --ref <ref> --json"])
+    return lines, notices
 
 
 _SNAPSHOT_BYTE_LIMIT = 64 * 1024 * 1024
@@ -735,7 +867,7 @@ class VerificationSnapshots:
     def _show(self, ref):
         kind, *keys = parse_ref(ref)
         source = self._source(kind)
-        return source.show(ref) if kind == "note" else source.show(*keys)
+        return source.show(ref) if kind == "note" else source.show(*keys, for_wip=True)
 
     def snapshot(self, ref, *, warnings=None):
         kind, *keys = parse_ref(ref)
@@ -802,6 +934,8 @@ class VerificationSnapshots:
             ref = row["ref"]
             if "view" in result and ref.startswith("note:") and self.notes.replay_conflict(ref[5:]):
                 results[index] = self._resolved_view(ref, self.notes.show(ref))
+            if "view" not in results[index]:
+                results[index]["ref"] = ref  # Private binding, never render failed IDs.
         return results
 
 
