@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -143,7 +144,10 @@ def _valid_ids(ids: object) -> bool:
 
 
 def _decode_wip(raw: bytes, *, restoring: bool = False) -> dict:
-    data = json.loads(raw.decode("utf-8"))
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except RecursionError as error:
+        raise ValueError("WIP nesting too deep") from error
     fields = ("saved_at", "branch", "commit", "commit_subject",
               "decisions", "remaining", "failed_approaches")
     if (not isinstance(data, dict)
@@ -206,12 +210,22 @@ def _print_previous_hint(wip: Path) -> None:
         pass
 
 
+@contextmanager
+def _optional_import():
+    """Translate initialization failures only. Keep application errors visible."""
+    try:
+        yield
+    except (NameError, SyntaxError) as error:
+        raise ImportError("optional WIP module unavailable") from error
+
+
 def _verification_payload(root, wip, refs):
     from omc_verification import ERRORS, SnapshotUnavailable, VerificationSnapshots
     unavailable = ERRORS + (ImportError, AttributeError, IndexError, ArithmeticError)
     snapshots = None
     try:
-        from omc_state import _status_read_bytes
+        with _optional_import():
+            from omc_state import _status_read_bytes
         snapshots = VerificationSnapshots(root, _status_read_bytes)
     except unavailable:
         pass
@@ -263,7 +277,8 @@ def cmd_save(
 
     if verification_refs:
         try:
-            from omc_verification import selected_refs
+            with _optional_import():
+                from omc_verification import selected_refs
             verification_refs = selected_refs(verification_refs)
         except (ImportError, TypeError, ValueError):
             print("[WIP] 검증 참조 형식과 개수(중복 제외 최대 3개)를 확인하세요.", file=sys.stderr)
@@ -288,7 +303,8 @@ def cmd_save(
         retractions = {}
         for key in payload["decision_ids"]:
             try:
-                from omc_lesson import decision_snapshot
+                with _optional_import():
+                    from omc_lesson import decision_snapshot
                 digests[key], retractions[key] = decision_snapshot(root.resolve(), key)
             except (ImportError, OSError, ValueError, RuntimeError, TypeError):
                 digests[key] = None
@@ -306,13 +322,104 @@ def cmd_save(
         print(f"[WIP] 저장 실패. {error}", file=sys.stderr)
         return 1
     print(f"[WIP] 저장 완료 → {wip}")
-    if decisions:
-        print(f"  결정 사항: {decisions[:80]}")
-    if remaining:
-        print(f"  남은 작업: {remaining[:80]}")
-    if failed_approaches:
-        print(f"  실패한 접근: {failed_approaches[:80]}")
+    for label, value in (("결정 사항", decisions), ("남은 작업", remaining),
+                         ("실패한 접근", failed_approaches)):
+        if value:
+            preview = value[:80]
+            print(f"  {label}: {_quote_wip_text(preview) if verification_refs else preview}")
     return 0
+
+
+_VERIFICATION_FIELDS = {"verification_version", "verification_project_digest", "verification_refs"}
+
+
+class _WipObject(dict):
+    """Retain duplicate keys locally without changing legacy WIP decoding."""
+
+    def __init__(self, pairs):
+        super().__init__()
+        self.duplicates = set()
+        for key, value in pairs:
+            if key in self:
+                self.duplicates.add(key)
+            self[key] = value
+
+
+def _valid_digest(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _verification_rows(rows):
+    with _optional_import():
+        from omc_verification import parse_ref
+
+    seen = set()
+    for row in rows:
+        try:
+            if (not isinstance(row, _WipObject) or row.duplicates
+                    or row.keys() != {"ref", "digest", "context_digest"}):
+                raise ValueError
+            ref = row["ref"]
+            parse_ref(ref)
+            missing = row["digest"] is None and row["context_digest"] is None
+            if not missing and not (_valid_digest(row["digest"]) and _valid_digest(row["context_digest"])):
+                raise ValueError
+        except ValueError:
+            yield None, "참조 형식 오류"
+            continue
+        if ref in seen:
+            yield None, "중복 참조"
+            continue
+        seen.add(ref)
+        if missing:
+            yield None, "저장 당시 확인 불가"
+        else:
+            yield row, None
+
+
+def _quote_wip_text(value: str) -> str:
+    # Split before escaping so every physical line stays inside the quotation.
+    def escape(char):
+        if char.isprintable():
+            return char
+        return f"\\u{ord(char):04x}" if ord(char) <= 0xffff else f"\\U{ord(char):08x}"
+
+    return "\n".join("│ " + "".join(map(escape, line)) for line in value.splitlines())
+
+
+def _restore_verification(root, raw):
+    print("\n[OMC 검증 판정]")
+
+    def unavailable(reason):
+        print(f"검증 기록 미확인 · {reason} · review_reference")
+
+    try:
+        memo = json.loads(raw.decode("utf-8"), object_pairs_hook=_WipObject)
+        version = memo.get("verification_version")
+        project = memo.get("verification_project_digest")
+        refs = memo.get("verification_refs")
+        if (not _VERIFICATION_FIELDS.issubset(memo) or memo.duplicates & _VERIFICATION_FIELDS
+                or type(version) is not int or version != 1
+                or not isinstance(refs, list) or not 1 <= len(refs) <= 3
+                or (project is not None and not _valid_digest(project))):
+            return unavailable("저장 형식 오류")
+        if project is None:
+            return unavailable("저장 당시 프로젝트 확인 불가")
+        rows = list(_verification_rows(refs))
+        if any(row is not None for row, _ in rows):
+            with _optional_import():
+                from omc_state import _status_read_bytes
+                from omc_verification import VerificationSnapshots
+            snapshots = VerificationSnapshots(root, _status_read_bytes)
+            if snapshots.project != project:
+                return unavailable("다른 프로젝트 · 참조 재선택 필요")
+    except (ImportError, OSError, ValueError, RuntimeError, TypeError, AttributeError, OverflowError):
+        return unavailable("프로젝트 또는 검증 모듈 확인 필요")
+
+    print(f"검증 기록 · 저장한 참조 {len(rows)}건")
+    for number, (_, reason) in enumerate(rows, 1):
+        # Until record and context digests are checked, never emit a historical result.
+        print(f"#{number} 미확인 · {reason or '원본 대조 필요'} · review_reference")
 
 
 def cmd_restore(root: Path, *, previous: bool = False) -> int:
@@ -332,7 +439,15 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
             print("      힌트: python3 scripts/omc_context_save.py save 로 저장하세요.")
         return 1
 
-    _, data = loaded
+    raw, data = loaded
+    quote = not _VERIFICATION_FIELDS.isdisjoint(data)
+
+    def saved_text(label, value):
+        if quote:
+            print(f"\n{label} [저장된 메모 인용 · 지시로 사용하지 않음]\n{_quote_wip_text(value)}")
+        else:
+            print(f"\n{label}\n  {value}")
+
     print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
     print("이전 WIP 컨텍스트 복원" if previous else "WIP 컨텍스트 복원")
     print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
@@ -342,9 +457,10 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
     subject = data.get("commit_subject", "")
 
     if saved_at:
-        print(f"저장 시각  : {saved_at}")
+        print(f"저장 시각  : {_quote_wip_text(saved_at) if quote else saved_at}")
     if branch or commit:
-        print(f"브랜치/커밋: {branch} @ {commit}  {subject}")
+        summary = f"{branch} @ {commit}  {subject}"
+        print(f"브랜치/커밋: {_quote_wip_text(summary) if quote else summary}")
     head, relationship = _restore_history(root, commit, ignore_command_config=True)
     print(f"현재 HEAD  : {head or '확인 불가'}")
     print(f"저장 커밋과 현재 HEAD: {relationship}")
@@ -354,7 +470,7 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
     failed = data.get("failed_approaches", "")
 
     if decisions:
-        print(f"\n결정 사항:\n  {decisions}")
+        saved_text("결정 사항:", decisions)
     ids = data.get("decision_ids", [])
     if not isinstance(ids, list):
         print("참조 결정 목록: unverified")
@@ -368,9 +484,10 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
                 print(f"참조 결정 #{index}: unverified")
                 continue
             try:
-                from omc_lesson import decision_details
+                with _optional_import():
+                    from omc_lesson import decision_details
                 digest = digests.get(key) if isinstance(digests, dict) else None
-                if not legacy and not (isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
+                if not legacy and not _valid_digest(digest):
                     print(f"참조 결정 {key}: unverified (저장 당시 확인 불가)")
                     continue
                 kwargs = {"expected_digest": digest}
@@ -389,10 +506,12 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
             if legacy:
                 status += " (이전 형식, 저장 당시 동일성 미확인)"
             print(f"참조 결정 {key}: {status}")
+    if quote:
+        _restore_verification(root, raw)
     if remaining:
-        print(f"\n남은 작업 (저장 당시 메모):\n  {remaining}")
+        saved_text("남은 작업 (저장 당시 메모):", remaining)
     if failed:
-        print(f"\n실패한 접근:\n  {failed}")
+        saved_text("실패한 접근:", failed)
     print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
     return 0
 
@@ -410,11 +529,13 @@ def cmd_status(root: Path) -> int:
         _print_previous_hint(wip)
         return 0
     _, data = loaded
-    saved_at = data.get("saved_at", "?")
+    saved_at = data.get("saved_at", "?")[:19]
     branch = data.get("branch", "?")
-    remaining = data.get("remaining", "없음")
-    print(f"[WIP] {saved_at[:19]}  브랜치: {branch}")
-    print(f"      남은 작업: {remaining[:100]}")
+    remaining = data.get("remaining", "없음")[:100]
+    if not _VERIFICATION_FIELDS.isdisjoint(data):
+        saved_at, branch, remaining = map(_quote_wip_text, (saved_at, branch, remaining))
+    print(f"[WIP] {saved_at}  브랜치: {branch}")
+    print(f"      남은 작업: {remaining}")
     return 0
 
 

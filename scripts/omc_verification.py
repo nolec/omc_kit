@@ -544,7 +544,10 @@ def _snapshot_warning(view):
 class VerificationSnapshots:
     """One explicit selection per command. Never look up a replacement record."""
     def __init__(self, root, read):
-        from omc_pipeline_guard import _basis_digest
+        try:
+            from omc_pipeline_guard import _basis_digest
+        except (NameError, SyntaxError) as error:
+            raise ImportError("pipeline guard unavailable") from error
         self.root = root.resolve(strict=True)
         self.read = read
         self.digest = _basis_digest
