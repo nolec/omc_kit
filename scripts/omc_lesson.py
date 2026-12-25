@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import math
 import re
 import sys
@@ -654,12 +655,33 @@ def _decision_marker(path: Path) -> dict:
     return info
 
 
-def decision_details(root: Path, key: str, cache: dict | None = None) -> dict:
+def _record_digest(record: dict) -> str:
+    # Ignore JSON formatting and key order, but bind all decision fields.
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+
+
+def decision_snapshot(root: Path, key: str) -> tuple[str, str | None]:
+    path = _decision_path(_decision_folder(root), key)
+    digest = _record_digest(_decision_record(path))
+    marker = _decision_marker(path) if os.path.lexists(_retraction(path)) else None
+    return digest, _record_digest(marker) if marker is not None else None
+
+
+def decision_details(root: Path, key: str, cache: dict | None = None, *,
+                     expected_digest: str | None = None,
+                     saved_retraction: str | None = None) -> dict:
     path = _decision_path(_decision_folder(root), key)
     record = _decision_record(path)
+    if expected_digest is not None and _record_digest(record) != expected_digest:
+        return {"status": "record_changed"}
+    # New retractions are valid. Previously observed ones must not disappear.
     if not os.path.lexists(_retraction(path)):
+        if saved_retraction is not None:
+            return {"status": "state_mismatch"}
         return _decision_view(root, record, cache)
     info = _decision_marker(path)
+    if saved_retraction is not None and _record_digest(info) != saved_retraction:
+        return {"status": "state_mismatch"}
     replacement = info["replacement"]
     record["paths"] = list(record.pop("files"))
     record.update(status="superseded" if replacement else "retracted",
@@ -679,17 +701,48 @@ def decision_details(root: Path, key: str, cache: dict | None = None) -> dict:
     return record
 
 
-def _decision_terms(text: str) -> str:
-    # Strip suffixes only from path-like words. Exact paths use --path.
-    words = re.sub(r"(?:[.][a-zA-Z0-9]+)+(?=\s|$)", "", text)
-    return " ".join(t for t in _tokenize(words) if t not in {"src", "apps", "index"})
+def _decision_terms(text: str, *, paths: bool = False) -> str:
+    terms = []
+    for word in text.split():
+        if paths or "/" in word or Path(word).suffix:
+            stem = re.sub(r"(?:[.][a-zA-Z0-9]+)+$", "", word)
+            terms.extend(t for t in _tokenize(stem) if t not in {"src", "apps", "index"})
+        else:
+            terms.append(word)
+    return " ".join(terms)
+
+
+def _protect_decision_files(folder: Path) -> None:
+    # Local default also applies when Git is initialized after OMC.
+    try:
+        with (folder / ".gitignore").open("x", encoding="utf-8") as stream:
+            stream.write("/*.json\n/.gitignore\n")
+    except FileExistsError:
+        pass  # Preserve user rules.
+
+
+def _warn_shared_retraction(root: Path, path: Path) -> None:
+    name = path.relative_to(root).as_posix()
+    try:
+        tracked = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "--", name], cwd=root,
+            capture_output=True, timeout=5,
+        )
+        if tracked.returncode == 0:
+            marker = _retraction(path).relative_to(root)
+            print(f"[DECISION] Git 추적 원본입니다. 철회 기록 {marker}의 공유 여부를 확인하세요.",
+                  file=sys.stderr)
+        elif tracked.returncode != 1 and (root / ".git").exists():
+            print("[DECISION] Git 공유 상태 확인 불가", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired):
+        print("[DECISION] Git 공유 상태 확인 불가", file=sys.stderr)
 
 
 def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def _decision(root: Path, args, invalid_markers: list[str] | None = None) -> dict | list:
+def _decision(root: Path, args, invalid_records: list[str] | None = None) -> dict | list:
     if args.action == "show":
         return decision_details(root, args.id)
     folder = _decision_folder(root)
@@ -702,28 +755,37 @@ def _decision(root: Path, args, invalid_markers: list[str] | None = None) -> dic
             if path.name.endswith(".retracted.json"):
                 continue
             marker = _retraction(path)
-            if os.path.lexists(marker):
-                try:
+            candidate = marker if os.path.lexists(marker) else path
+            try:
+                _decision_path(folder, path.stem)
+                if candidate == marker:
                     _decision_marker(path)
-                except (OSError, ValueError, RuntimeError):
-                    if invalid_markers is None:
-                        raise
-                    invalid_markers.append(marker.name)
+                    continue
+                record = _decision_record(path)
+            except (OSError, ValueError, RuntimeError):
+                if invalid_records is None:
+                    raise
+                invalid_records.append(candidate.name)
                 continue
-            _decision_path(folder, path.stem)
-            record = _decision_record(path)
             if not scope or scope in record["files"]:
                 matches[path] = record
         scores = dict.fromkeys(matches, 0.0)
         if args.query.strip():
-            docs = [(p, " ".join([r["title"], r["reason"], _decision_terms(" ".join(r["files"]))]))
+            docs = [(p, " ".join([r["title"], r["reason"], _decision_terms(" ".join(r["files"]), paths=True)]))
                     for p, r in matches.items()]
             scores = {p: score for score, p, _ in _bm25_scores(_decision_terms(args.query), docs)
                       if score > 0}
         cache = {}
         views = {p: _decision_view(root, matches[p], cache) for p in scores}
+        # Prioritize matched query terms, then freshness, then BM25.
+        # Path-only searches have equal coverage.
+        coverage = {}
+        if args.query.strip():
+            terms = set(_tokenize(_decision_terms(args.query)))
+            coverage = {p: len(terms.intersection(_tokenize(text))) for p, text in docs}
         priority = {"current": 0, "stale": 1, "unverified": 2}
-        ranked = sorted(scores, key=lambda p: (priority[views[p]["status"]], -scores[p], p.name))
+        ranked = sorted(scores, key=lambda p: (-coverage.get(p, 0),
+                        priority[views[p]["status"]], -scores[p], p.name))
         return [dict(id=v["id"], title=_short(v["title"], 100),
                      source=_short(v["source"], 150), status=v["status"])
                 for v in (views[p] for p in ranked[:args.top])]
@@ -739,6 +801,7 @@ def _decision(root: Path, args, invalid_markers: list[str] | None = None) -> dic
         record = dict(id=args.id, title=args.title, reason=args.reason, source=args.source,
                       files=files, created_at=datetime.now(timezone.utc).isoformat())
         folder.mkdir(parents=True, exist_ok=True)
+        _protect_decision_files(folder)
         _publish_json(path, record)
         return {"id": args.id}
 
@@ -749,7 +812,9 @@ def _decision(root: Path, args, invalid_markers: list[str] | None = None) -> dic
             raise ValueError("활성 상태인 다른 결정을 지정하세요.")
         if _decision_view(root, _decision_record(target))["status"] != "current":
             raise ValueError("대체 결정의 코드 범위를 다시 확인하세요.")
+    _protect_decision_files(folder)
     _publish_retraction(path, args.reason, args.replacement)
+    _warn_shared_retraction(root, path)
     return {"id": args.id, "replacement": args.replacement}
 
 
@@ -817,11 +882,11 @@ def main() -> int:
 
     if args.cmd == "decision":
         try:
-            invalid_markers = []
-            print(json.dumps(_decision(root, args, invalid_markers), ensure_ascii=False))
-            if invalid_markers:
-                for name in invalid_markers:
-                    print(f"[DECISION] 조회 불완전 — 철회 기록 확인 필요: {name}", file=sys.stderr)
+            invalid_records = []
+            print(json.dumps(_decision(root, args, invalid_records), ensure_ascii=False))
+            if invalid_records:
+                for name in invalid_records:
+                    print(f"[DECISION] 조회 불완전 — 결정 또는 철회 기록 확인 필요: {name}", file=sys.stderr)
                 return 1
             return 0
         except (OSError, ValueError, RuntimeError) as error:

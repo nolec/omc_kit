@@ -429,6 +429,20 @@ def _build_checks(root: Path) -> list[Check]:
         fix_cmd="python3 scripts/install.py --target . --force",
     ))
 
+    if (root / ".omc/decisions").is_dir():
+        try:
+            visible = subprocess.run(
+                ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", ".omc/decisions/"],
+                cwd=root, capture_output=True, timeout=5,
+            )
+            if visible.returncode == 0 and any(
+                name.endswith(b".json") for name in visible.stdout.split(b"\0")
+            ):
+                checks.append(Check(".omc/decisions/ Git 제외", False, optional=True,
+                                    detail="로컬 결정이 Git에 노출됩니다. 재설치 또는 제외 규칙을 확인하세요."))
+        except (OSError, subprocess.TimeoutExpired):
+            checks.append(Check(".omc/decisions/ Git 제외", False, optional=True,
+                                detail="Git 제외 상태 확인 불가"))
     return checks
 
 

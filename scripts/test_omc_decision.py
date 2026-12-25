@@ -240,3 +240,129 @@ def test_restore_with_invalid_ids(project, ids):
     assert 'unverified' in result.stdout and '../bad' not in result.stdout
     assert ('refresh: current' in result.stdout) == isinstance(ids, list)
     assert path.read_bytes() == raw
+
+
+def test_specific_stale_match_beats_generic_current(project):
+    for key in 'abc':
+        run(project, 'add', key, '--title', '결제', '--reason', '기본', '--source', 'PR',
+            '--path', 'pay.py')
+    run(project, 'add', 'exact', '--title', '결제 카드 재등록', '--reason', '인증',
+        '--source', 'PR', '--path', 'other.py')
+    (project / 'other.py').write_text('changed')
+    hit, = run(project, 'search', '결제 카드 재등록', '--top', '1')
+    assert (hit['id'], hit['status']) == ('exact', 'stale')
+
+
+def test_natural_words_are_not_path_noise(project):
+    run(project, 'add', 'db', '--title', 'index', '--reason', 'apps src', '--source', 'PR',
+        '--path', 'pay.py')
+    for word in ['index', 'apps', 'src']:
+        assert run(project, 'search', word)[0]['id'] == 'db'
+    assert run(project, 'search', 'src/index.ts') == []
+
+
+def test_broken_body_does_not_hide_valid_hits(project):
+    add(project)
+    folder = project / '.omc/decisions'
+    for name in ('invalid.json', 'bad.id.json'):
+        (folder / name).write_text('{')
+    result = subprocess.run([sys.executable, '-B', CLI, '--target', project, 'decision',
+                             'search', '--path', 'pay.py'], text=True, capture_output=True)
+    assert result.returncode == 1 and '조회 불완전' in result.stderr
+    assert 'invalid.json' in result.stderr and 'bad.id.json' in result.stderr
+    assert [v['id'] for v in json.loads(result.stdout)] == ['refresh']
+
+
+def test_wip_reference_identity(project):
+    import os
+    def wip(*args):
+        return subprocess.check_output([sys.executable, '-B', CLI.with_name('omc_context_save.py'),
+                                        *args], env=dict(os.environ, OMC_PROJECT_ROOT=str(project),
+                                                        OMC_WIP_PATH=''), text=True)
+    add(project)
+    wip('save', '--decision-id', 'future', '--decision-id', 'refresh', '--remaining', 'keep')
+    add(project, 'future')
+    result = wip('restore')
+    assert 'future: unverified' in result and 'refresh: current' in result
+    path = project / '.omc/decisions/refresh.json'
+    path.write_text(path.read_text().replace('PR #42', 'PR #43'))
+    result = wip('restore')
+    assert 'refresh: record_changed' in result and 'keep' in result
+
+
+def test_git_after_install_and_shared_retraction(project):
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=project, text=True)
+    subprocess.run([sys.executable, '-B', CLI.with_name('install.py'), '--target', project],
+                   capture_output=True, check=True)
+    add(project, 'shared')
+    git('init', '-q')
+    tracked = '.omc/decisions/shared.json'
+    assert not git('status', '--porcelain', '--', '.omc/decisions/')
+    git('add', '-f', tracked)
+    before = git('ls-files', '-s')
+    result = subprocess.run([sys.executable, '-B', CLI, '--target', project, 'decision',
+                             'retract', 'shared', '--reason', '변경'], text=True, capture_output=True)
+    assert result.returncode == 0 and '공유' in result.stderr
+    assert tracked + '.retracted.json' in result.stderr
+    assert git('ls-files', '-s') == before
+    assert run(project, 'show', 'shared')['status'] == 'retracted'
+
+
+def test_doctor_warns_existing_unprotected_decisions(project):
+    import omc_doctor
+    subprocess.run(['git', 'init', '-q'], cwd=project, check=True)
+    folder = project / '.omc/decisions'
+    folder.mkdir(parents=True)
+    (folder / 'private.json').write_text('{}')
+    checks = omc_doctor.run_checks(project)
+    assert any('decisions' in c.label and not c.ok and c.optional for c in checks)
+
+
+def test_restore_legacy_lesson_keeps_wip_body(project):
+    import os
+    import shutil
+    script = project / 'omc_context_save.py'
+    shutil.copyfile(CLI.with_name(script.name), script)
+    (project / 'omc_lesson.py').write_text(
+        'def decision_details(root, key, cache=None):\n'
+        '    return {"status": "current"}\n')
+    memo = project / '.omc/wip/latest.json'
+    memo.parent.mkdir(parents=True)
+    for fields in ({}, {'decision_digests': {'old': 'a' * 64}}):
+        raw = json.dumps(dict(saved_at='2026', decision_ids=['old'], remaining='NEXT',
+                              failed_approaches='FAILED', **fields)).encode()
+        memo.write_bytes(raw)
+        result = subprocess.run([sys.executable, '-B', script, 'restore'], cwd=project,
+                                capture_output=True, text=True,
+                                env={**os.environ, 'OMC_PROJECT_ROOT': str(project),
+                                     'OMC_WIP_PATH': ''})
+        assert result.returncode == 0, result.stderr
+        assert 'old: unverified' in result.stdout
+        assert 'NEXT' in result.stdout and 'FAILED' in result.stdout
+        assert memo.read_bytes() == raw
+
+
+@pytest.mark.parametrize('replacement', [False, True])
+def test_saved_retraction_cannot_silently_disappear(project, replacement):
+    import os
+    def wip(*args):
+        return subprocess.check_output([sys.executable, '-B', CLI.with_name('omc_context_save.py'),
+                                        *args], env=dict(os.environ, OMC_PROJECT_ROOT=str(project),
+                                                        OMC_WIP_PATH=''), text=True)
+    add(project)
+    add(project, 'next')
+    run(project, 'retract', 'refresh', '--reason', '취소',
+        *(['--replacement', 'next'] if replacement else []))
+    wip('save', '--decision-id', 'refresh', '--decision-id', 'next', '--remaining', 'NEXT')
+    assert ('refresh: superseded' if replacement else 'refresh: retracted') in wip('restore')
+    marker = project / '.omc/decisions/refresh.json.retracted.json'
+    saved = marker.read_bytes()
+    marker.unlink()
+    output = wip('restore')
+    assert 'refresh: state_mismatch' in output and 'refresh: current' not in output
+    assert 'next: current' in output and 'NEXT' in output
+    wip('save', '--remaining', 'new')
+    assert 'refresh: state_mismatch' in wip('restore', '--previous')
+    marker.write_bytes(saved)
+    assert 'state_mismatch' not in wip('restore', '--previous')

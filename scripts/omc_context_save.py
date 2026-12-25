@@ -230,6 +230,16 @@ def cmd_save(
             print("[WIP] 결정 ID 형식 확인 필요", file=sys.stderr)
             return 1
         payload["decision_ids"] = list(dict.fromkeys(decision_ids))
+        digests = {}
+        retractions = {}
+        for key in payload["decision_ids"]:
+            try:
+                from omc_lesson import decision_snapshot
+                digests[key], retractions[key] = decision_snapshot(root.resolve(), key)
+            except (ImportError, OSError, ValueError, RuntimeError, TypeError):
+                digests[key] = None
+        payload["decision_digests"] = digests
+        payload["decision_retractions"] = retractions
     try:
         _save_wip(wip, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
     except ValueError as error:
@@ -294,18 +304,34 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
         print("참조 결정 목록: unverified")
     elif ids:
         cache = {}
+        legacy = "decision_digests" not in data
+        digests = data.get("decision_digests")
+        retractions = data.get("decision_retractions")
         for index, key in enumerate(ids, 1):
             if not _valid_ids([key]):
                 print(f"참조 결정 #{index}: unverified")
                 continue
             try:
                 from omc_lesson import decision_details
-                info = decision_details(root.resolve(), key, cache)
+                digest = digests.get(key) if isinstance(digests, dict) else None
+                if not legacy and not (isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
+                    print(f"참조 결정 {key}: unverified (저장 당시 확인 불가)")
+                    continue
+                kwargs = {"expected_digest": digest}
+                if "decision_retractions" in data:
+                    if not isinstance(retractions, dict) or key not in retractions:
+                        raise ValueError("invalid saved decision state")
+                    kwargs["saved_retraction"] = retractions[key]
+                info = decision_details(root.resolve(), key, cache, **kwargs)
                 status = info["status"]
                 if info.get("replacement"):
                     status += f" → {info['replacement']} ({info['replacement_status']})"
-            except (ImportError, OSError, ValueError, RuntimeError):
+            except (ImportError, OSError, ValueError, RuntimeError, TypeError, KeyError):
+                # A preserved older Lesson API may reject new keywords.
+                # Never retry without identity checks or lose the WIP body.
                 status = "unverified"
+            if legacy:
+                status += " (이전 형식, 저장 당시 동일성 미확인)"
             print(f"참조 결정 {key}: {status}")
     if remaining:
         print(f"\n남은 작업 (저장 당시 메모):\n  {remaining}")
