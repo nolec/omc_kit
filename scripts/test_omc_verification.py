@@ -778,3 +778,33 @@ def test_bound_view_stale_comparison(tmp_path, monkeypatch, kind):
     monkeypatch.setattr(current, '_show', lambda _: old)
     assert current.resolve(row) == dict(next='review_reference', reasons=['unavailable'])
     assert reads == before and reads.count(path) == 1
+
+
+@pytest.mark.parametrize('code,expected', [
+    ('receipt_missing', '검증 근거 누락'), ('receipt_mismatch', '검증 근거 불일치'),
+    ('unsupported_receipt', '검증 형식 확인 필요'), ('unsupported_generation', '검증 형식 확인 필요'),
+    ('report_missing', '보고서 또는 항목 누락'), ('check_missing', '보고서 또는 항목 누락'),
+    ('basis_missing', '원본 기록 확인 필요'), ('invalid_session_or_basis', '원본 기록 확인 필요'),
+    ('invalid_report', '원본 기록 확인 필요'), ('invalid_check', '원본 기록 확인 필요'),
+    (['private'], '승인 기준 또는 검증 근거 확인 필요'), ('/private', '승인 기준 또는 검증 근거 확인 필요'),
+])
+def test_pipeline_failure_message(code, expected):
+    from omc_verification import SnapshotUnavailable
+    assert str(SnapshotUnavailable.pipeline(code)) == expected
+
+
+def test_snapshot_access_failure_cached(tmp_path):
+    from omc_verification import _SnapshotReader
+    reads = []
+
+    def read(path, root):
+        reads.append(path)
+        raise OSError('private')
+
+    reader = _SnapshotReader(read)
+    for _ in range(2):
+        with pytest.raises(OSError) as error:
+            reader(tmp_path, tmp_path)
+        assert not isinstance(error.value, PermissionError)
+        assert 'private' not in str(error.value)
+    assert reads == [tmp_path]

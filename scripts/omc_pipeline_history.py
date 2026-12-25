@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
+import inspect
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import stat
 
 import omc_pipeline_guard as guard
-from omc_verification import (ERRORS, PIPELINE_ID as ID, SnapshotUnavailable,
+from omc_verification import (ERRORS, PIPELINE_ID as ID, SnapshotReadError, SnapshotUnavailable,
                               decode_object as _decode, require, sensitive, valid_pipeline_id)
 from omc_lesson import _short
 
@@ -82,6 +85,43 @@ def _unknown(reason, status='incomplete'):
                 review_required=True, evidence_status='unavailable')
 
 
+class _VerifierUnavailable(Exception):
+    pass
+
+
+@contextmanager
+def _loading_verifier():
+    # Keep actual validation outside this boundary so programming errors surface.
+    try:
+        yield
+    except (ImportError, SyntaxError, NameError, AttributeError) as error:
+        raise _VerifierUnavailable from error
+
+
+def _check_api(module, functions, constants=()):
+    if (any(not callable(getattr(module, name, None)) for name in functions)
+            or any(not hasattr(module, name) for name in constants)):
+        raise _VerifierUnavailable
+
+
+def _check_call(function, *args, **kwargs):
+    # Bind without executing the verifier. A TypeError in its body is not an API mismatch.
+    try:
+        inspect.signature(function).bind(*args, **kwargs)
+    except (TypeError, ValueError) as error:
+        raise _VerifierUnavailable from error
+
+
+@contextmanager
+def _reading_input():
+    try:
+        yield
+    except (FileNotFoundError, SnapshotReadError):
+        raise
+    except OSError as error:
+        raise SnapshotReadError from error
+
+
 class _ReceiptReads:
     """Replay preflighted evidence. Retain only digests for large tools."""
     def __init__(self, history, policy):
@@ -93,7 +133,8 @@ class _ReceiptReads:
     def read(self, path):
         if path == self.baseline and path not in self.history.inputs:
             if self.baseline_bytes is None:
-                self.baseline_bytes = path.read_bytes()
+                with _reading_input():
+                    self.baseline_bytes = path.read_bytes()
             return self.baseline_bytes
         return self.history._input(path)
 
@@ -102,7 +143,8 @@ class _ReceiptReads:
             if path in self.history.inputs or path == self.baseline:
                 raw = self.read(path)
             else:
-                raw = path.read_bytes()
+                with _reading_input():
+                    raw = path.read_bytes()
             self.digests[path] = hashlib.sha256(raw).hexdigest()
         return self.digests[path]
 
@@ -119,7 +161,8 @@ class PipelineHistory:
 
     def _input(self, path):
         if path not in self.inputs:
-            self.inputs[path] = self.read(path, self.root)
+            with _reading_input():
+                self.inputs[path] = self.read(path, self.root)
         raw = self.inputs[path]
         if raw is None:
             raise FileNotFoundError(path)
@@ -183,8 +226,10 @@ class PipelineHistory:
             paths.append(Path(policy['visual']['playwright_module']) / 'package.json')
         require(len(paths) <= 64)
         for path in paths:
-            require(path.is_absolute() and path.is_file() and not path.is_symlink()
-                    and path.stat().st_size <= 256 * 1024 * 1024)
+            require(path.is_absolute())
+            with _reading_input():
+                info = path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_size <= 256 * 1024 * 1024)
         if 'visual_requirement' in policy:
             requirement = _decode(self._bound(policy['visual_requirement']))
             self._builder_inputs(requirement['policy'])
@@ -197,7 +242,11 @@ class PipelineHistory:
             self._raw(name, pin)
 
     def _tests(self, basis, item):
-        import omc_validation_command as commands
+        with _loading_verifier():
+            import omc_validation_command as commands
+            _check_api(commands, ('validate_receipt',), ('POLICY',))
+            _check_call(commands.validate_receipt, self.root, None, None, 'tests',
+                        historical=True, reads=None)
         ref = item.get('validation_receipt')
         if not ref:
             raise FileNotFoundError
@@ -228,8 +277,14 @@ class PipelineHistory:
                     judgment_scope='baseline_regression')
 
     def _visual(self, basis, record, definition, item):
-        import omc_visual_check as visual
-        require(visual.CHECK_ID == VISUAL_CHECK_ID)
+        with _loading_verifier():
+            import omc_visual_check as visual
+            _check_api(visual, ('sha', 'validate_manifest', 'judge', 'overall'),
+                       ('AD_PROFILE', 'CRITERIA', 'VARIANTS'))
+            _check_call(visual.judge, None, None, None)
+            _check_call(visual.overall, None)
+            if visual.CHECK_ID != VISUAL_CHECK_ID:
+                raise _VerifierUnavailable
         policy = definition.get('visual_policy')
         snapshot = item['code_snapshot_sha256']
         require(HASH.fullmatch(snapshot))
@@ -238,6 +293,7 @@ class PipelineHistory:
             require(requirement['policy'] == policy and requirement['run_id'] == basis['run_id']
                     and basis['task_profile'] == visual.AD_PROFILE)
             self._builder_inputs(policy)
+            _check_api(visual, ('validate_requirement',))
             visual.validate_requirement(self.root, requirement, read=self._input)
             pin = visual.sha(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode())
             group = record['visual_result_set']
@@ -282,7 +338,17 @@ class PipelineHistory:
             require(screen[:8] == b'\x89PNG\r\n\x1a\n' and screen[12:16] == b'IHDR'
                     and int.from_bytes(screen[16:20], 'big') == 1440*dpr
                     and int.from_bytes(screen[20:24], 'big') == 1000*dpr)
-            rows = visual.judge(manifest, _decode(artifact('capture.json')), BytesIO(screen))
+            capture = _decode(artifact('capture.json'))
+            with _loading_verifier():
+                # Image.open lazily imports plugins. preinit alone ignores ImportError.
+                from PIL import Image, PngImagePlugin
+                _check_api(Image, ('open', 'preinit'))
+                Image.preinit()
+                decoder = Image.OPEN.get('PNG')
+                if (PngImagePlugin is None or not isinstance(decoder, tuple) or len(decoder) != 2
+                        or not callable(decoder[0]) or (decoder[1] is not None and not callable(decoder[1]))):
+                    raise _VerifierUnavailable
+            rows = visual.judge(manifest, capture, BytesIO(screen))
             require(rows == report['variants'] and [r['id'] for r in rows] == visual.VARIANTS
                     and visual.overall(rows) == report['status'])
             results.append(report)
@@ -316,8 +382,12 @@ class PipelineHistory:
             else:
                 return view
             view['evidence_status'] = 'receipt_verified'
+        except _VerifierUnavailable:
+            view.update(_unknown('verifier_unavailable'))
         except FileNotFoundError:
             view.update(_unknown('receipt_missing'))
+        except (SnapshotReadError, PermissionError):
+            view.update(_unknown('receipt_unavailable'))
         except INVALID:
             view.update(_unknown('receipt_mismatch'))
         return view
@@ -363,10 +433,8 @@ class PipelineHistory:
 
     def snapshot_inputs(self, sid, key):
         view = self.show(sid, key)
-        if view['status'] == 'absent':
-            raise SnapshotUnavailable('보고서 또는 항목 누락')
         if view['status'] != 'found' or view['result'] == 'unknown':
-            raise SnapshotUnavailable('승인 기준 또는 검증 근거 확인 필요')
+            raise SnapshotUnavailable.pipeline(view.get('reason'))
         session = self.session(sid)
         report = session['report']
         record = dict(basis_sha256=report['basis_sha256'], check=report['checks'][key])

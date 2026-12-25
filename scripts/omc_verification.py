@@ -60,11 +60,33 @@ class _SnapshotLimit(Exception):
     """Do not collapse a resource limit into a corrupt Pipeline receipt."""
 
 
+_PIPELINE_REASONS = {
+    "verifier_unavailable": "검증 모듈 확인 필요",
+    "receipt_missing": "검증 근거 누락",
+    "receipt_unavailable": "검증 근거 접근 불가",
+    "receipt_mismatch": "검증 근거 불일치",
+    "unsupported_receipt": "검증 형식 확인 필요",
+    "unsupported_generation": "검증 형식 확인 필요",
+    "report_missing": "보고서 또는 항목 누락",
+    "check_missing": "보고서 또는 항목 누락",
+    "basis_missing": "원본 기록 확인 필요",
+    "invalid_session_or_basis": "원본 기록 확인 필요",
+    "invalid_report": "원본 기록 확인 필요",
+    "invalid_check": "원본 기록 확인 필요",
+}
+_PIPELINE_DEFAULT = "승인 기준 또는 검증 근거 확인 필요"
+
+
 class SnapshotUnavailable(ValueError):
     """Only fixed, non-sensitive reasons may cross the WIP boundary."""
 
     _REASONS = (_LIMIT_REASON, "메모 누락 또는 손상", "정정·충돌 또는 계보 손상", "검증 출처 초기화 실패",
-                "보고서 또는 항목 누락", "승인 기준 또는 검증 근거 확인 필요")
+                _PIPELINE_DEFAULT, *_PIPELINE_REASONS.values())
+
+    @classmethod
+    def pipeline(cls, code):
+        return cls(_PIPELINE_REASONS.get(code, _PIPELINE_DEFAULT) if isinstance(code, str)
+                   else _PIPELINE_DEFAULT)
 
     def __init__(self, reason):
         super().__init__(reason if reason in self._REASONS else "unavailable")
@@ -609,6 +631,10 @@ _SOURCE_FAILED = object()
 _SOURCE_ERRORS = ERRORS + (ImportError, AttributeError, IndexError, ArithmeticError)
 
 
+class SnapshotReadError(OSError):
+    """An input could not be read. Its contents have not been judged."""
+
+
 class _SnapshotReader:
     """Bound retained bytes, not the total size of evidence a command can inspect."""
 
@@ -626,6 +652,8 @@ class _SnapshotReader:
         pin = self.pins[path]
         if pin is _SnapshotLimit:
             raise _SnapshotLimit
+        if pin is SnapshotReadError:
+            raise SnapshotReadError("snapshot input unavailable")
         if pin is _READ_FAILED:
             raise ValueError("snapshot input unavailable")
         return pin
@@ -649,6 +677,9 @@ class _SnapshotReader:
             if isinstance(error, ValueError) and error.args == ("state_too_large",):
                 self.pins[path] = _SnapshotLimit
                 raise _SnapshotLimit from None
+            if isinstance(error, OSError) and path not in self.invalidated:
+                self.pins[path] = SnapshotReadError
+                raise SnapshotReadError("snapshot input unavailable") from None
             self.pins[path] = _READ_FAILED
             raise ValueError("snapshot input unavailable") from None
         self.pins[path] = pin

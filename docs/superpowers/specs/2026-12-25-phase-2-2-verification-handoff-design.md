@@ -1,6 +1,6 @@
 # Phase 2.2 설계 — 검증 결과를 WIP로 인계하기
 
-2026-12-25 · 2.2.2.2.2.2.1.1 검증 범위 및 근거 상태 대조 · 기준 963b13e5 · [Phase 2.1.3 계약](2026-12-25-verification-continuity-b-design.md)
+2026-12-25 · 2.2.2.2.2.2.2.1.1 의존성 격리 및 사유 전달 · 기준 abb0ac13 · [Phase 2.1.3 계약](2026-12-25-verification-continuity-b-design.md)
 
 ## 목표와 선택
 
@@ -246,29 +246,61 @@ note는 기존 정정 판정을 그대로 따른다. 정정된 원본, 충돌, �
 - 전용 필드는 위치도 검사한다. 항목 정의에 report_file·report_sha256·validation_receipt가 있거나 결과에 visual_policy·visual_manifest_sha256이 있으면 해당 항목만 unsupported_receipt로 처리한다. 세션 수준의 validation_commands_policy_sha256·visual_result_set도 개별 정의나 결과에 들어갈 수 없다. 관련 없는 확장 필드는 허용한다.
 - 회귀 기준은 범위 필드 오류 주입, paths 변경 후 원본 지문 유지, 오래된 상세 결과 주입과 추가 읽기 0회, 정상 가림·축약 결과 보존 및 잘못된 전용 필드가 있는 항목과 정상 항목의 동시 조회다.
 
-**2.2.2.2.2.2.2 · 의존성 격리 및 사유 전달 (예정)**
+**2.2.2.2.2.2.2 · 의존성 격리 및 사유 전달 (2.2.2.2.2.2.2.1.1 반영)**
 
-기존 _unknown의 reason을 snapshot_inputs에서 다음 고정 사유로 매핑하고 SnapshotUnavailable의 허용 목록과 공유한다. 사유에 예외 문자열·파일 경로·ID를 붙이지 않는다. 행동은 모두 review_reference다.
+기준 커밋 `abb0ac13`에서 테스트와 화면 검증기의 import에 각각 세 오류를 주입했다. 두 분기 모두 ImportError를 receipt_mismatch로 잘못 표시했고, SyntaxError와 NameError는 show 밖으로 전파됐다. 같은 세션의 수동 항목은 따로 조회하면 passed였다. 목표는 한 번의 일괄 조회에서도 독립 항목의 결과를 보존하고 사용자가 재확인할 대상을 구분하게 하는 것이다.
+
+**판정 순서**
+
+1. 기존 세션 검사와 `_verifier_kind`를 그대로 사용한다. 일반 보고와 미지원 형식은 검증기를 불러오지 않는다. 전체 선로딩은 수동 항목까지 장애 범위를 넓힌다.
+2. `omc_pipeline_history`의 두 검증기의 import와 PIL 지연 로드에 작은 공통 경계를 둔다. `omc_context_save._optional_import`의 예외 범위를 따르되 저장 CLI를 역으로 import하지 않는다. 직접 또는 전이 import 중 ImportError·SyntaxError·NameError·AttributeError를 내부 전용 예외 `_VerifierUnavailable`로 변환한다. 모듈의 필수 속성 누락, 필수 함수 호출 불가, 화면 CHECK_ID 불일치도 같은 예외로 구분한다. 속성 검사는 해당 분기가 사용하는 API에 한정한다.
+3. 기존 로드 순서를 유지한다. 모듈과 영수증이 동시에 없으면 먼저 확인한 모듈 문제를 안내한다. 로드 성공 후 기존 파일 누락과 근거 불일치 판정을 유지한다. 검증 함수 호출은 로드 경계 밖에 둔다. `_assess` 전체의 예외 범위를 넓히면 검증 코드 결함까지 설치 문제로 오인하게 된다.
+4. `_assess`에서 기존 INVALID보다 먼저 전용 예외를 받아 `_unknown('verifier_unavailable')`로 갱신한다. reported_result는 원본 표시용으로만 남긴다. `show`의 기존 항목 캐시에 결과를 담고 별도 모듈 실패 캐시는 만들지 않는다.
+
+**2.2.2.2.2.2.2.1.1 · 검증기 초기화와 외부 파일 오류 구분**
+
+- 화면 검증은 PNG 크기 확인 후 judge 직전에 PIL.Image와 PngImagePlugin을 명시적으로 불러온다. Pillow가 일부 ImportError를 내부에서 처리하므로 preinit을 실행하고 PNG 디코더 등록 상태까지 확인한다. 이미지 디코딩과 판정은 경계 밖에서 수행한다. 손상된 이미지는 근거 불일치로 남긴다.
+- validate_receipt의 historical·reads 키워드와 judge·overall의 위치 인자를 inspect.signature().bind()로 미리 대조한다. 함수 내부 TypeError는 기존 검증 실패 처리를 유지한다.
+- 외부 기준 파일과 도구 지문은 _ReceiptReads의 기존 읽기 방식을 유지하고 _reading_input에서 파일 부재와 OS 읽기 오류를 구분한다. 사전 검사는 lstat으로 일반 파일 여부와 256 MiB 상한을 확인한다. 심볼릭 링크는 거부한다.
+- _SnapshotReader를 거치는 근거는 읽기 중 OS 접근 오류를 기존 실패 지문에 구분해 보존한다. 동일 경로를 다시 참조해도 재시도하지 않는다. 파일 부재, 용량 제한, 재조회 충돌의 기존 판정을 우선하고 내용 검증 실패와 읽기 실패를 구분한다.
+
+**사유 전달**
+
+`omc_verification`에 코드와 안내 문구를 대응시키는 표를 한 번 정의한다. 표의 값으로 기존 SnapshotUnavailable 허용 목록을 확장한다. `snapshot_inputs`는 실패한 view의 reason을 먼저 변환한다. 문자열이 아니거나 미등록이면 기존 ‘승인 기준 또는 검증 근거 확인 필요’를 사용한다. 성공 시 반환하는 record와 scope는 유지한다.
+
+사유에 예외 문자열·파일 경로·ID를 붙이지 않는다. 행동은 모두 review_reference다.
 
 | 내부 실패 | 사용자 안내 |
 |---|---|
 | verifier_unavailable | 검증 모듈 확인 필요 |
 | receipt_missing | 검증 근거 누락 |
+| receipt_unavailable | 검증 근거 접근 불가 |
 | receipt_mismatch | 검증 근거 불일치 |
 | unsupported_receipt | 검증 형식 확인 필요 |
 | report_missing, check_missing | 보고서 또는 항목 누락 |
-| invalid_session_or_basis, invalid_report, invalid_check | 원본 기록 확인 필요 |
+| unsupported_generation | 검증 형식 확인 필요 |
+| basis_missing, invalid_session_or_basis, invalid_report, invalid_check | 원본 기록 확인 필요 |
 | 기존 용량 제한·재조회 충돌 | 현재 고정 경고 유지 |
 | 미등록 원인 | 일반 미확인 사유만 표시 |
 
 사유 구분은 실제로 조회한 시점에 한정한다. 저장 당시 두 지문이 null인 행은 v1에 원인 정보가 없으므로 복원 때 새로 추정하거나 조회하지 않는다.
 
 
-- `omc_pipeline_history.py` 안에 기존 v1 보고서의 예약 항목 ID `browser-visual-controlled`를 판별하는 지점을 하나 둔다. _assess와 snapshot_inputs가 공유한다. 정상 설치 테스트에서 omc_visual_check.CHECK_ID와 일치를 확인한다. 화면 항목은 실제 모듈 로드 후에도 ID를 대조한다. 일반 항목은 CHECK_ID 확인만을 위해 화면 검증기를 로드하지 않는다. 알 수 없는 화면 정책이나 영수증이 붙은 항목은 일반 보고로 통과시키지 않는다.
-- 예약 ID를 역사적 형식의 일부로 고정하는 이유는 Guard와 화면 검증기 자체가 검증 정책에 해시로 고정되기 때문이다. 이 단계에서 두 파일을 수정해 기존 영수증의 호환성을 바꾸지 않는다. 향후 ID 변경은 지원할 형식을 별도로 검토한다.
-- `_tests`의 omc_validation_command, `_visual`의 omc_visual_check는 해당 검증 분기에서만 불러온다. omc_validation_command도 화면 모듈을 import하므로 화면 모듈 손상이 테스트 영수증 검사까지 막을 수 있다. 실제 의존하는 항목은 미확인으로 두고 검증을 생략해 통과시키지 않는다.
-- 기존 선택적 import 처리 원칙을 따른다. import 구간에서만 ImportError·SyntaxError·NameError를 모듈 사용 불가로 변환한다. 검증 함수 실행 중 NameError는 숨기지 않는다. 기존 INVALID 처리보다 먼저 모듈 실패를 구분하고 _unknown → snapshot_inputs → SnapshotUnavailable의 허용 사유로 전달한다. 예외 원문·모듈 경로는 노출하지 않는다.
-- 공통 초기화 실패는 기존 구역 경계를 유지한다. PipelineHistory 초기화 실패는 Pipeline 출처, 세션 기준 오류는 해당 세션, 개별 검증기 오류는 그 검증기에 의존하는 항목만 영향을 받는다. NoteIndex, 기존 세션·항목 캐시와 _SnapshotReader를 공유한다. 이미 실패한 항목의 원본을 다시 검색하지 않는다.
+**호환성과 검증 기준**
+
+기존 VISUAL_CHECK_ID와 실제 모듈의 일치 테스트를 유지한다. 정책 지문에 포함되는 Guard와 검증기 파일은 변경하지 않는다. omc_validation_command가 화면 모듈을 불러오는 경우 그 전이 의존성까지 격리 대상이다. PipelineHistory 초기화 실패는 Pipeline 출처, 기준 오류는 해당 세션으로 한정하는 기존 동작을 유지한다.
+
+| 기존 테스트 파일 | 추가 사례 | 통과 기준 |
+|---|---|---|
+| test_omc_context_save.py | 모듈 장애와 정상 참조를 함께 저장하고 복구 후 재조회 | 정상 지문 유지, 실패 지문 두 개만 null, stderr에 고정 안내만 표시, 실패 행 원본 재조회 없음 |
+| test_omc_pipeline_history.py | PIL 지연 로드 오류, 이미지 접근 거부, 손상된 이미지 | 모듈 확인 필요, 접근 불가, 불일치로 각각 구분 |
+| test_omc_pipeline_history.py | 두 검증기 각각 세 import 오류, 필수 API 누락, 화면 ID 불일치 | 해당 항목만 unknown, verifier_unavailable, review_reference. 일반·미지원 항목은 검증기 로드 0회 |
+| 같은 파일 | 화면 모듈 전이 로드 실패, 모듈과 영수증 동시 누락, 정상 로드 후 누락·불일치, 검증 함수 내부 NameError | 실제 의존 항목만 모듈 오류로 분류. 로드 성공 후에는 기존 근거 판정 유지. 함수 내부 NameError는 전파 |
+| test_omc_verification.py | 표의 각 사유와 미등록 문자열·목록을 SnapshotUnavailable.pipeline에 전달 | 고정 문구만 반환. 예외에 심은 경로와 ID가 출력에 없음 |
+| test_omc_pipeline_history.py | 정상 지문 저장 후 검증기 손상, 수동 항목과 함께 resolve_many에 정순·역순·중복 입력 | 실패 행은 고정 사유와 review_reference만 안내하고 검증 뷰를 제공하지 않음. 정상 행 결과 동일. 동일 항목 재검사 없음 |
+| test_omc_context_save.py, test_omc_verification.py | 장애 중 저장 후 모듈 복구, 용량 초과와 재조회 충돌 회귀 | 저장 시 두 지문은 null, 복원 시 unverified_at_save로 원본 조회 0회. 기존 제한과 충돌 경고 유지 |
+
+기존 NoteIndex와 _SnapshotReader를 공유한다. 저장 형식, 지문 계산, 승인 조건은 변경하지 않는다. Note와 Pipeline의 혼합 인계 검증은 다음 절에서 수행한다.
 
 **2.2.2.2.2.2.3 · 혼합 출처 인계와 종료 검증 (예정)**
 

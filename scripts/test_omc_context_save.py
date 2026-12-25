@@ -774,3 +774,30 @@ def test_limit_lineage_save_and_resolve(tmp_path, wip_fixture, defect):
     assert not saved[1]['digest'] and not saved[2]['digest']
     assert current.resolve(rows[1]) == dict(next='review_reference', reasons=['검증 조회 용량 제한'])
     assert '검증 조회 용량 제한' in result.stderr
+
+
+def test_wip_verifier_failure_is_local(tmp_path, wip_fixture, monkeypatch, capsys):
+    import builtins
+    import omc_context_save
+    from omc_verification import VerificationSnapshots
+    from test_omc_pipeline_history import fixture
+    wip, _ = wip_fixture
+    fixture(tmp_path, ['tests', 'manual'], validation_commands_policy_sha256='a'*64, run_id='run')
+    original = builtins.__import__
+
+    def broken(name, *args, **kwargs):
+        if name == 'omc_validation_command':
+            raise SyntaxError('/private/secret-id')
+        return original(name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, '__import__', broken)
+        refs = ['pipeline:s:tests', 'pipeline:s:manual']
+        assert omc_context_save.cmd_save(tmp_path, verification_refs=refs) == 0
+    err = capsys.readouterr().err
+    assert '검증 모듈 확인 필요' in err and 'secret-id' not in err and refs[0] not in err
+    failed, normal = json.loads(wip.read_bytes())['verification_refs']
+    assert normal['digest'] and normal['context_digest']
+    assert failed == dict(ref=refs[0], digest=None, context_digest=None)
+    snapshots = VerificationSnapshots(tmp_path, lambda *_: pytest.fail('unexpected read'))
+    assert snapshots.resolve(failed)['reasons'] == ['unverified_at_save']

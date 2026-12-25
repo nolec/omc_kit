@@ -168,6 +168,23 @@ def test_real_historical_jest(validation, monkeypatch, visual_input):
                       Path(proposal['tools']['node']['path'])]:
         assert counts[path_read] == 1, path_read
 
+    baseline = root/'.omc/baseline.json'
+    for target in (baseline, Path(proposal['tools']['node']['path'])):
+        def unavailable(path):
+            if path == target:
+                raise OSError(5, 'private I/O failure')
+            return original(path)
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'read_bytes', unavailable)
+            fresh = VerificationSnapshots(root, _status_read_bytes)
+            assert fresh.resolve(snapshots.snapshot(REF))['reasons'] == ['검증 근거 접근 불가']
+    moved = baseline.with_suffix('.moved')
+    baseline.rename(moved)
+    try:
+        assert PipelineHistory(root, bounded).show('s', 'tests')['reason'] == 'receipt_missing'
+    finally:
+        moved.rename(baseline)
+
     from omc_validation_command import validate_receipt
     with pytest.raises(ValueError, match='cached_reads_require_historical_tests'):
         validate_receipt(root, ref, pin['sha256'], 'tests', reads=object())
@@ -277,12 +294,12 @@ def test_missing_basis_is_distinct(tmp_path):
 
 @pytest.mark.parametrize('dual,defect', [(False, None), (True, None), (True, 'bundle'),
                                          (True, 'inputs'), (True, 'origin')])
-def test_visual_history(tmp_path, dual, defect):
+def test_visual_history(tmp_path, dual, defect, monkeypatch):
     import omc_visual_check as visual
     from PIL import Image, ImageDraw
     key = visual.CHECK_ID
     profile = dict(task_profile=visual.AD_PROFILE, run_id='run') if dual else {}
-    path, report = fixture(tmp_path, [key], **profile)
+    path, report = fixture(tmp_path, [key, 'manual'], **profile)
     base = tmp_path/'.omc/verification-bases/s/1.json'
     basis = json.loads(base.read_bytes())
     (tmp_path/'builder').write_bytes(b'build')
@@ -367,6 +384,60 @@ def test_visual_history(tmp_path, dual, defect):
         refs.pop()
         put(path, report)
     else:
+        import builtins
+        manual = snapshots.snapshot('pipeline:s:manual')
+        original = builtins.__import__
+        for error in (SyntaxError, NameError, ImportError):
+            def broken_png(name, globals=None, locals=None, fromlist=(), level=0):
+                if 'PngImagePlugin' in (fromlist or ()):
+                    raise error('private PNG plugin')
+                return original(name, globals, locals, fromlist, level)
+            with monkeypatch.context() as patch:
+                patch.setattr(Image, '_initialized', 0)
+                patch.setattr(builtins, '__import__', broken_png)
+                fresh = VerificationSnapshots(tmp_path, _status_read_bytes)
+                bad, good = fresh.resolve_many([before, manual])
+                assert bad == dict(next='review_reference', reasons=['검증 모듈 확인 필요'])
+                assert good == snapshots.resolve(manual)
+        for decoder in (None, (), (None, None)):
+            with monkeypatch.context() as patch:
+                if decoder is None:
+                    patch.delitem(Image.OPEN, 'PNG')
+                else:
+                    patch.setitem(Image.OPEN, 'PNG', decoder)
+                fresh = VerificationSnapshots(tmp_path, _status_read_bytes)
+                assert fresh.resolve(before)['reasons'] == ['검증 모듈 확인 필요']
+        with monkeypatch.context() as patch:
+            def bug_type(*args):
+                raise TypeError('internal')
+            patch.setattr(visual, 'judge', bug_type)
+            assert VerificationSnapshots(tmp_path, _status_read_bytes).resolve(before)['reasons'] == ['검증 근거 불일치']
+        for error in (ImportError, SyntaxError, NameError):
+            def broken(name, *args, **kwargs):
+                if name == 'PIL':
+                    raise error('private')
+                return original(name, *args, **kwargs)
+            with monkeypatch.context() as patch:
+                patch.setattr(builtins, '__import__', broken)
+                for rows in ([before, manual, before], [manual, before, before]):
+                    fresh = VerificationSnapshots(tmp_path, _status_read_bytes)
+                    for row, result in zip(rows, fresh.resolve_many(rows)):
+                        if row is manual:
+                            assert result == snapshots.resolve(manual)
+                        else:
+                            assert result == dict(next='review_reference', reasons=['검증 모듈 확인 필요'])
+
+        def denied(path, root):
+            if path == screen:
+                raise PermissionError('private')
+            return _status_read_bytes(path, root)
+        assert VerificationSnapshots(tmp_path, denied).resolve(before)['reasons'] == ['검증 근거 접근 불가']
+        with monkeypatch.context() as patch:
+            def bug(*args):
+                raise NameError('judge bug')
+            patch.setattr(visual, 'judge', bug)
+            with pytest.raises(NameError, match='judge bug'):
+                VerificationSnapshots(tmp_path, _status_read_bytes).resolve(before)
         screen.write_bytes(b'changed')
     assert show(tmp_path, ref, 1)['result'] == 'unknown'
 
@@ -566,3 +637,91 @@ def test_misplaced_location_isolated(tmp_path, location, field):
     put(path, report)
     assert show(tmp_path, 'pipeline:s:manual', code=1)['reason'] == 'unsupported_receipt'
     assert show(tmp_path, 'pipeline:s:other')['result'] == 'passed'
+
+
+@pytest.mark.parametrize('error', [ImportError, SyntaxError, NameError])
+@pytest.mark.parametrize('module,key', [('omc_visual_check', 'browser-visual-controlled'),
+                                        ('omc_validation_command', 'tests')])
+def test_verifier_isolation(tmp_path, monkeypatch, error, module, key):
+    import builtins
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    fixture(tmp_path, [key, 'manual'], validation_commands_policy_sha256='a'*64, run_id='run')
+    original = builtins.__import__
+    calls = []
+
+    def broken(name, *args, **kwargs):
+        if name == module:
+            calls.append(name)
+            raise error('private-id')
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', broken)
+    good = VerificationSnapshots(tmp_path, _status_read_bytes).snapshot('pipeline:s:manual')
+    assert not calls
+    bad = dict(good, ref='pipeline:s:'+key)
+    for rows in ([bad, good, bad], [good, bad, bad]):
+        snapshots = VerificationSnapshots(tmp_path, _status_read_bytes)
+        for row, result in zip(rows, snapshots.resolve_many(rows)):
+            if row is bad:
+                assert result == dict(next='review_reference', reasons=['검증 모듈 확인 필요'])
+            else:
+                assert result['view']['result'] == 'passed'
+        assert snapshots.pipeline.show('s', key)['reason'] == 'verifier_unavailable'
+    assert calls == [module, module]
+
+
+@pytest.mark.parametrize('attr,value', [('CHECK_ID', 'other'), ('judge', None),
+                                         ('judge', lambda manifest: None), ('overall', lambda: None)])
+def test_incompatible_visual_api(tmp_path, monkeypatch, attr, value):
+    import omc_visual_check as visual
+    from omc_pipeline_history import PipelineHistory
+    from omc_state import _status_read_bytes
+    key = visual.CHECK_ID
+    fixture(tmp_path, [key])
+    monkeypatch.setattr(visual, attr, value)
+    assert PipelineHistory(tmp_path, _status_read_bytes).show('s', key)['reason'] == 'verifier_unavailable'
+
+
+def test_transitive_visual_import(tmp_path, monkeypatch):
+    from omc_pipeline_history import PipelineHistory
+    from omc_state import _status_read_bytes
+    fixture(tmp_path, validation_commands_policy_sha256='a'*64, run_id='run')
+    monkeypatch.delitem(sys.modules, 'omc_validation_command', raising=False)
+    monkeypatch.setitem(sys.modules, 'omc_visual_check', None)
+    assert PipelineHistory(tmp_path, _status_read_bytes).show('s', 'tests')['reason'] == 'verifier_unavailable'
+
+
+def test_receipt_api_needs_historical_reads(tmp_path, monkeypatch):
+    import omc_validation_command as commands
+    from omc_pipeline_history import PipelineHistory
+    from omc_state import _status_read_bytes
+    fixture(tmp_path, validation_commands_policy_sha256='a'*64, run_id='run')
+    monkeypatch.setattr(commands, 'validate_receipt', lambda root, ref, pin, profile: None)
+    assert PipelineHistory(tmp_path, _status_read_bytes).show('s', 'tests')['reason'] == 'verifier_unavailable'
+
+
+def test_external_preflight_preserves_file_constraints(tmp_path, monkeypatch):
+    from omc_pipeline_history import PipelineHistory
+    from omc_verification import SnapshotReadError
+    history = PipelineHistory(tmp_path, None)
+    path = tmp_path/'input'
+    policy = dict(tools={'tool': dict(path=str(path))})
+    with pytest.raises(FileNotFoundError):
+        history._preflight_policy(policy)
+    target = tmp_path/'target'
+    target.write_bytes(b'valid')
+    path.symlink_to(target)
+    with pytest.raises(ValueError):
+        history._preflight_policy(policy)
+    policy['tools']['tool']['path'] = str(target)
+    with target.open('wb') as stream:
+        stream.truncate(256 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError):
+        history._preflight_policy(policy)
+
+    def denied(self):
+        raise OSError(5, 'private')
+    monkeypatch.setattr(Path, 'lstat', denied)
+    with pytest.raises(SnapshotReadError):
+        history._preflight_policy(policy)
