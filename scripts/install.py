@@ -69,11 +69,15 @@ _RECEIPT_REFRESHED_GUIDES = {
 # Exact deployed bytes at 1ed62f35. Older installers marked these guides as
 # preserved on reinstall, even when the project never edited them.
 _LEGACY_SHIP_GUIDE_HASHES = {
+    # 38eb29c7, before decision records were introduced.
+    ".agents/skills/omc-lesson/SKILL.md": "f0254596a2ca691fb6ec86eaede67c7b71716f5b9c85abc6d074214018016a98",
     "docs/omc_explicit_workflow.md": "2800eb135ba9d19384c723e4295cb0b4156a876fb5e54631f9cdc5bcc155d8bb",
     ".agents/skills/omc-qa/SKILL.md": "c8edb2e5180aecc054aa16de44e63440931d7ebdd2d2067a82441b568f176737",
 }
 # Some existing installations likewise retained these exact original scripts.
 _LEGACY_SHIP_SCRIPT_HASHES = {
+    # 38eb29c7, before decision records were introduced.
+    "scripts/omc_lesson.py": "8df193ac84eb80e9d92bdfa00eaa7e129261cb6f56a8797a698c273ce189a1fc",
     "scripts/omc_role_suggest.py": "b058b8b5e527844855b977efdcdf606b3d19d96b77c8a00abaf6db4ad4b4b524",
     "scripts/omc_skill_check.py": "57613acfbe7a4c2fd4355ee18527c9fc5573812502569c8259b280f9d1f7e6ed",
     # Standalone launchers shipped at 3c74c24e, before prompt failure guards.
