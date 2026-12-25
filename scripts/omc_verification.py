@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 import uuid
-from collections import Counter, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -52,8 +52,22 @@ def register(sub):
         cmd.add_argument("--json", action="store_true")
 
 
+_LIMIT_REASON = "검증 조회 용량 제한"
+_REPLAY_REASON = "조회 중 파일 변경 또는 재확인 실패"
+
+
+class _SnapshotLimit(Exception):
+    """Do not collapse a resource limit into a corrupt Pipeline receipt."""
+
+
 class SnapshotUnavailable(ValueError):
-    """Only fixed, non-sensitive reasons may be shown by WIP save."""
+    """Only fixed, non-sensitive reasons may cross the WIP boundary."""
+
+    _REASONS = (_LIMIT_REASON, "메모 누락 또는 손상", "정정·충돌 또는 계보 손상", "검증 출처 초기화 실패",
+                "보고서 또는 항목 누락", "승인 기준 또는 검증 근거 확인 필요")
+
+    def __init__(self, reason):
+        super().__init__(reason if reason in self._REASONS else "unavailable")
 
 
 def require(condition):
@@ -186,6 +200,8 @@ def load_note(root, key, read):
 
 
 def digest(root, name, read):
+    if isinstance(read, _SnapshotReader):
+        return read.fingerprint(root / name, root)
     raw = read(root / name, root)
     return hashlib.sha256(raw).hexdigest() if raw is not None else None
 
@@ -282,12 +298,18 @@ _READ_FAILED = object()
 
 
 def compare(root, name, expected, read, cache):
+    if isinstance(read, _SnapshotReader) and root / name in read.invalidated:
+        return "unknown"
     if name not in cache:
         try:
             cache[name] = digest(root, name, read)
+        except _SnapshotLimit:
+            cache[name] = _SnapshotLimit
         except ERRORS:
             cache[name] = _READ_FAILED
     actual = cache[name]
+    if actual is _SnapshotLimit:
+        return "limit"
     if actual is _READ_FAILED:
         return "unknown"
     if actual is None:
@@ -309,12 +331,14 @@ def details(root, note, view, read, cache):
         status = "evidence_attached" if evidence == "unchanged" else "unavailable"
     # An empty scope has no comparisons. An unreadable registered file needs
     # review even if another file already established a change.
-    if view["review_required"] or status == "unavailable" or "unknown" in states:
+    if view["review_required"] or status == "unavailable" or states & {"unknown", "limit"}:
         action = "review_reference"
     elif files == "changed" or data["result"] != "passed":
         action = "rerun_scope"
     else:
         action = "check_environment"
+    if "limit" in states or evidence == "limit":
+        view = dict(view, review_reason=_LIMIT_REASON)
     return dict({**data, **view},
                 review_required=action == "review_reference",
                 snapshot_origin="record_time", files_since_record=files,
@@ -334,6 +358,7 @@ class NoteIndex:
         self.children = defaultdict(set)
         self.missing = set()
         self.damaged = set()
+        self.limited = set()
         unknown = set()
         markers = set()
         links = defaultdict(set)
@@ -360,7 +385,9 @@ class NoteIndex:
                     note = load_note(root, path.stem, read)
                     require(note)
                     self.notes[path.stem] = note
-            except ERRORS:
+            except ERRORS + (_SnapshotLimit,) as error:
+                if isinstance(error, _SnapshotLimit):
+                    self.limited.update(pair or (path.stem,))
                 errors.add(path.name)
                 if pair:
                     self.damaged.update(pair)
@@ -370,6 +397,7 @@ class NoteIndex:
         # Only a validated marker can attribute a corrupt body to a known correction.
         unknown.difference_update(child for _, child in markers)
         self.unattributed = bool(unknown)
+        self.unattributed_limit = bool(unknown & self.limited)
         for key, note in self.notes.items():
             parent = note["report"].get("supersedes")
             if not parent:
@@ -420,11 +448,12 @@ class NoteIndex:
             self.damaged.add(key)
 
         # Propagate identified damage through its connected component only.
-        pending = list(self.damaged)
-        while pending:
-            for neighbor in links[pending.pop()] - self.damaged:
-                self.damaged.add(neighbor)
-                pending.append(neighbor)
+        for affected in (self.damaged, self.limited):
+            pending = list(affected)
+            while pending:
+                for neighbor in links[pending.pop()] - affected:
+                    affected.add(neighbor)
+                    pending.append(neighbor)
         self.broken = len(errors)
         self.status = "incomplete" if self.broken else "found"
 
@@ -441,6 +470,8 @@ class NoteIndex:
                     **{k: data[k] for k in ("target", "action", "source", "result", "environment", "method")})
 
     def snapshot_inputs(self, key):
+        if self.unattributed_limit or key in self.limited:
+            raise SnapshotUnavailable(_LIMIT_REASON)
         # Only a verified leaf has a single unambiguous chain of corrections.
         if key not in self.notes:
             raise SnapshotUnavailable("메모 누락 또는 손상")
@@ -454,6 +485,15 @@ class NoteIndex:
             current = parent
         return self.notes[key], sorted(chain)
 
+    def replay_conflict(self, key):
+        if not isinstance(self.read, _SnapshotReader) or not self.read.invalidated:
+            return False
+        note = self.notes[key]
+        paths = set(note["files"])
+        if "evidence_ref" in note["report"]:
+            paths.add(note["report"]["evidence_ref"])
+        return any(self.root / name in self.read.invalidated for name in paths)
+
     def show(self, ref):
         kind, key = parse_ref(ref)
         require(kind == "note")
@@ -461,6 +501,8 @@ class NoteIndex:
             path = self.folder / (key + ".json")
             return {"status": "invalid" if path.is_symlink() or path.exists() else "absent"}
         view = self.summary(key)
+        if self.replay_conflict(key):
+            view.update(review_required=True, review_reason=_REPLAY_REASON)
         status = "incomplete" if view["record_status"] == "incomplete" else "found"
         return dict(status=status, collection_status=self.status,
                     **details(self.root, self.notes[key], view, self.read, self.digests))
@@ -529,6 +571,8 @@ def selected_refs(values):
 def _snapshot_warning(view):
     """Render the action from show without reclassifying the stored result."""
     if view["next"] == "review_reference":
+        if view.get("review_reason") in (_LIMIT_REASON, _REPLAY_REASON):
+            return view["review_reason"] + " · 원본 검토 필요"
         reason = {"missing": "근거 파일 누락", "changed": "근거 파일 변경",
                   "unknown": "근거 파일 확인 불가"}.get(view["evidence_file"])
         if not reason:
@@ -541,6 +585,66 @@ def _snapshot_warning(view):
     return None
 
 
+_SNAPSHOT_BYTE_LIMIT = 64 * 1024 * 1024
+_SOURCE_FAILED = object()
+_SOURCE_ERRORS = ERRORS + (ImportError, AttributeError, IndexError, ArithmeticError)
+
+
+class _SnapshotReader:
+    """Bound retained bytes, not the total size of evidence a command can inspect."""
+
+    def __init__(self, read):
+        self.read = read
+        self.pins = {}
+        self.invalidated = set()
+        self.reports = {}
+        self.raw = OrderedDict()
+        self.size = 0
+
+    def fingerprint(self, path, root):
+        if path not in self.pins:
+            self(path, root)
+        pin = self.pins[path]
+        if pin is _SnapshotLimit:
+            raise _SnapshotLimit
+        if pin is _READ_FAILED:
+            raise ValueError("snapshot input unavailable")
+        return pin
+
+    def __call__(self, path, root):
+        if path in self.reports:
+            return self.reports[path]
+        if path in self.raw:
+            self.raw.move_to_end(path)
+            return self.raw[path]
+        if path in self.pins and self.fingerprint(path, root) is None:
+            return None
+        try:
+            raw = self.read(path, root)
+            pin = hashlib.sha256(raw).hexdigest() if raw is not None else None
+            # An evicted input can be replayed only if the original content still matches.
+            require(path not in self.pins or self.pins[path] == pin)
+        except ERRORS as error:
+            if path in self.pins:
+                self.invalidated.add(path)
+            if isinstance(error, ValueError) and error.args == ("state_too_large",):
+                self.pins[path] = _SnapshotLimit
+                raise _SnapshotLimit from None
+            self.pins[path] = _READ_FAILED
+            raise ValueError("snapshot input unavailable") from None
+        self.pins[path] = pin
+        if raw is not None and len(raw) <= _SNAPSHOT_BYTE_LIMIT:
+            while self.raw and self.size + len(raw) > _SNAPSHOT_BYTE_LIMIT:
+                self.size -= len(self.raw.popitem(last=False)[1])
+            if self.size + len(raw) <= _SNAPSHOT_BYTE_LIMIT:
+                # A note may reference a session report before PipelineHistory loads it.
+                report = path.parent == root / ".omc/verification" and path.suffix == ".json"
+                store = self.reports if report else self.raw
+                store[path] = raw
+                self.size += len(raw)
+        return raw
+
+
 class VerificationSnapshots:
     """One explicit selection per command. Never look up a replacement record."""
     def __init__(self, root, read):
@@ -549,30 +653,102 @@ class VerificationSnapshots:
         except (NameError, SyntaxError) as error:
             raise ImportError("pipeline guard unavailable") from error
         self.root = root.resolve(strict=True)
-        self.read = read
+        self.read = _SnapshotReader(read)
         self.digest = _basis_digest
         self.project = self.digest({"version": 1, "root": str(self.root)})
         self.notes = self.pipeline = None
 
+    def _source(self, kind):
+        attr = "notes" if kind == "note" else "pipeline"
+        source = getattr(self, attr)
+        if source is None:
+            try:
+                if kind == "note":
+                    source = NoteIndex(self.root, self.read)
+                else:
+                    try:
+                        from omc_pipeline_history import PipelineHistory
+                    except (NameError, SyntaxError) as error:
+                        raise ImportError("pipeline history unavailable") from error
+                    source = PipelineHistory(self.root, self.read)
+            except _SnapshotLimit:
+                source = _SnapshotLimit
+            except _SOURCE_ERRORS:
+                source = _SOURCE_FAILED
+            setattr(self, attr, source)
+        if source is _SnapshotLimit:
+            raise SnapshotUnavailable(_LIMIT_REASON)
+        if source is _SOURCE_FAILED:
+            raise SnapshotUnavailable("검증 출처 초기화 실패")
+        return source
+
+    def _show(self, ref):
+        kind, *keys = parse_ref(ref)
+        source = self._source(kind)
+        return source.show(ref) if kind == "note" else source.show(*keys)
+
     def snapshot(self, ref, *, warnings=None):
         kind, *keys = parse_ref(ref)
-        if kind == "note":
-            if self.notes is None:
-                self.notes = NoteIndex(self.root, self.read)
-            record, context = self.notes.snapshot_inputs(keys[0])
-        else:
-            from omc_pipeline_history import PipelineHistory
-            if self.pipeline is None:
-                self.pipeline = PipelineHistory(self.root, self.read)
-            record, context = self.pipeline.snapshot_inputs(*keys)
+        try:
+            record, context = self._source(kind).snapshot_inputs(*keys)
+        except _SnapshotLimit:
+            raise SnapshotUnavailable(_LIMIT_REASON) from None
         if warnings is not None:
-            view = self.notes.show(ref) if kind == "note" else self.pipeline.show(*keys)
+            view = self._show(ref)
             warning = _snapshot_warning(view)
             if warning:
                 warnings.append(warning)
         binding = dict(version=1, project=self.project, ref=ref)
         return dict(ref=ref, digest=self.digest(dict(binding, record=record)),
                     context_digest=self.digest(dict(binding, context=context)))
+
+    def resolve(self, saved_row):
+        """Compare a validated WIP row. Only matched rows may carry a private view."""
+        fields = ("digest", "context_digest")
+        if any(saved_row[field] is None for field in fields):
+            return dict(next="review_reference", reasons=["unverified_at_save"])
+        ref = saved_row["ref"]
+        try:
+            current = self.snapshot(ref)
+            changed = [field for field in fields if current[field] != saved_row[field]]
+            if changed:
+                return dict(next="review_reference", reasons=changed)
+            view = self._show(ref)
+        except SnapshotUnavailable as error:
+            return dict(next="review_reference", reasons=[str(error)])
+        except _SOURCE_ERRORS:
+            return dict(next="review_reference", reasons=["unavailable"])
+        return self._resolved_view(view)
+
+    @staticmethod
+    def _resolved_view(view):
+        if not isinstance(view, dict):
+            return dict(next="review_reference", reasons=["unavailable"])
+        action = view.get("next")
+        if (view.get("status") != "found" or view.get("result") not in CHOICES["result"]
+                or action not in ("review_reference", "rerun_scope", "check_environment")
+                or type(view.get("review_required")) is not bool):
+            return dict(next="review_reference", reasons=["unavailable"])
+        result = dict(next="review_reference" if view["review_required"] else action, view=view)
+        if view.get("review_reason") in (_LIMIT_REASON, _REPLAY_REASON):
+            result["reasons"] = [view["review_reason"]]
+        return result
+
+    def replay_warning(self, ref):
+        """Check earlier note dependencies after later rows have evicted inputs."""
+        if ref.startswith("note:") and self.notes.replay_conflict(ref[5:]):
+            return _REPLAY_REASON + " · 원본 검토 필요"
+        return None
+
+    def resolve_many(self, rows):
+        """Finalize matched notes after all selected records have been read."""
+        rows = list(rows)
+        results = [self.resolve(row) for row in rows]
+        for index, (row, result) in enumerate(zip(rows, results)):
+            ref = row["ref"]
+            if "view" in result and ref.startswith("note:") and self.notes.replay_conflict(ref[5:]):
+                results[index] = self._resolved_view(self.notes.show(ref))
+        return results
 
 
 def run(args, read):

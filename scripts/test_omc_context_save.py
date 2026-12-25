@@ -697,3 +697,80 @@ def test_internal_name_error_not_hidden(restore_extension, monkeypatch, tmp_path
     monkeypatch.setattr(omc_verification, 'parse_ref', broken_logic)
     with pytest.raises(NameError, match='logic defect'):
         omc_context_save.cmd_restore(tmp_path)
+
+
+def test_cache_pressure_same_rows_in_both_orders(tmp_path, wip_fixture):
+    from test_omc_pipeline_history import fixture, put
+    from test_omc_verification import save
+    from omc_verification import VerificationSnapshots
+    from omc_state import _status_read_bytes
+    wip, env = wip_fixture
+    path, report = fixture(tmp_path)
+    report['checks']['tests']['evidence'] = 'x' * (2*1024*1024)
+    put(path, report)
+    names = [f'file{i}' for i in range(8)]
+    for name in names:
+        with (tmp_path/name).open('wb') as f:
+            f.truncate(8300000)
+    note, pipeline = save(tmp_path, paths=names), 'pipeline:s:tests'
+    by_ref = {}
+    for refs in [(note, pipeline), (pipeline, note)]:
+        result = _save_refs(env, *refs)
+        assert result.returncode == 0 and '미확인' not in result.stderr and '비교 불가' not in result.stderr
+        rows = json.loads(wip.read_bytes())['verification_refs']
+        assert [row['ref'] for row in rows] == list(refs)
+        check = VerificationSnapshots(tmp_path, _status_read_bytes)
+        for row in rows:
+            assert row['digest'] and by_ref.setdefault(row['ref'], row) == row
+            assert check.resolve(row)['next'] == 'check_environment'
+
+
+def test_capacity_reason_in_save(tmp_path, wip_fixture):
+    from test_omc_pipeline_history import fixture
+    from test_omc_verification import save
+    wip, env = wip_fixture
+    path, _ = fixture(tmp_path)
+    proof = tmp_path/'proof'
+    proof.write_text('ok')
+    note = save(tmp_path, evidence_ref='proof')
+    for file in (proof, path):
+        with file.open('wb') as f:
+            f.truncate(8*1024*1024+1)
+    result = _save_refs(env, note, 'pipeline:s:tests')
+    assert result.returncode == 0 and result.stderr.count('검증 조회 용량 제한') == 2
+    a, b = json.loads(wip.read_bytes())['verification_refs']
+    assert a['digest'] and b['digest'] is None
+
+
+@pytest.mark.parametrize('defect', ['child', 'marker', 'unattributed'])
+def test_limit_lineage_save_and_resolve(tmp_path, wip_fixture, defect):
+    from omc_state import _status_read_bytes
+    from omc_verification import FOLDER, VerificationSnapshots, marker_name
+    from test_omc_verification import save
+    wip, env = wip_fixture
+    good = save(tmp_path, target='independent')
+    parent = save(tmp_path)
+    child = save(tmp_path, supersedes=parent[5:])
+    leaf = save(tmp_path, supersedes=child[5:])
+    baseline = VerificationSnapshots(tmp_path, _status_read_bytes)
+    rows = [baseline.snapshot(ref) for ref in (good, leaf)]
+    folder = tmp_path/FOLDER
+    marker = folder/marker_name(parent[5:], child[5:])
+    if defect == 'unattributed':
+        marker.unlink()
+    with (marker if defect == 'marker' else folder/(child[5:] + '.json')).open('wb') as f:
+        f.truncate(8*1024*1024 + 1)
+
+    result = _save_refs(env, good, leaf, parent)
+    assert result.returncode == 0
+    saved = json.loads(wip.read_bytes())['verification_refs']
+    current = VerificationSnapshots(tmp_path, _status_read_bytes)
+    if defect == 'unattributed':
+        assert not saved[0]['digest']
+        assert current.resolve(rows[0])['next'] == 'review_reference'
+    else:
+        assert saved[0] == rows[0]
+        assert current.resolve(rows[0])['next'] == 'check_environment'
+    assert not saved[1]['digest'] and not saved[2]['digest']
+    assert current.resolve(rows[1]) == dict(next='review_reference', reasons=['검증 조회 용량 제한'])
+    assert '검증 조회 용량 제한' in result.stderr

@@ -410,3 +410,269 @@ def test_shared_evidence_failure_cached_only_for_one_command(tmp_path):
     warnings = []
     VerificationSnapshots(tmp_path, read).snapshot(refs[0], warnings=warnings)
     assert not warnings and len(reads) == 2
+
+
+@pytest.mark.parametrize('pipeline_first', [False, True])
+@pytest.mark.parametrize('failure', [None, 'missing', 'unreadable'])
+def test_handoff_shared_report(tmp_path, pipeline_first, failure):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    from test_omc_pipeline_history import fixture
+    path, _ = fixture(tmp_path)
+    note = save(tmp_path, evidence_ref=str(path.relative_to(tmp_path)))
+    refs = [note, 'pipeline:s:tests']
+    baseline = VerificationSnapshots(tmp_path, _status_read_bytes)
+    saved = {ref: baseline.snapshot(ref) for ref in refs}
+    reads = []
+
+    def read(file, root):
+        if file == path:
+            reads.append(file)
+            if len(reads) == 1:
+                if failure == 'missing':
+                    return None
+                if failure == 'unreadable':
+                    raise PermissionError('private')
+        return _status_read_bytes(file, root)
+
+    current = VerificationSnapshots(tmp_path, read)
+    if pipeline_first:
+        refs.reverse()
+    results = {ref: current.resolve(saved[ref]) for ref in refs}
+    assert reads == [path]
+    assert results[note]['view']['evidence_file'] == {
+        None: 'unchanged', 'missing': 'missing', 'unreadable': 'unknown'}[failure]
+    for result in results.values():
+        assert result['next'] == ('review_reference' if failure else 'check_environment')
+    if failure:
+        assert 'view' not in results['pipeline:s:tests']
+        assert 'private' not in str(results['pipeline:s:tests'])
+    assert VerificationSnapshots(tmp_path, read).resolve(saved[note])['next'] == 'check_environment'
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize('source', ['NoteIndex', 'PipelineHistory'])
+def test_handoff_index_failure_is_local(tmp_path, monkeypatch, source):
+    import omc_verification as v
+    import omc_pipeline_history as h
+    from omc_state import _status_read_bytes
+    from test_omc_pipeline_history import fixture
+    fixture(tmp_path, ['tests', 'other'])
+    notes = [save(tmp_path, target=x) for x in ('A', 'B')]
+    pipeline = ['pipeline:s:tests', 'pipeline:s:other']
+    module, affected, healthy = (v, notes, pipeline) if source == 'NoteIndex' else (h, pipeline, notes)
+    original = getattr(module, source)
+    calls = []
+
+    def create(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError('private')
+        return original(*args)
+
+    monkeypatch.setattr(module, source, create)
+    s = v.VerificationSnapshots(tmp_path, _status_read_bytes)
+    for ref in affected:
+        with pytest.raises(v.SnapshotUnavailable) as exc:
+            s.snapshot(ref)
+        assert 'private' not in str(exc.value)
+    assert len(calls) == 1
+    assert s.snapshot(healthy[0])['digest']
+    assert v.VerificationSnapshots(tmp_path, _status_read_bytes).snapshot(affected[0])['digest']
+
+
+@pytest.mark.parametrize('changes', [(), ('digest',), ('context_digest',), ('digest', 'context_digest')])
+def test_handoff_compare_before_show(tmp_path, changes):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    proof = tmp_path / 'proof'
+    proof.write_text('before')
+    ref = save(tmp_path, evidence_ref='proof')
+    saved = VerificationSnapshots(tmp_path, _status_read_bytes).snapshot(ref)
+    for name in changes:
+        saved[name] = '0'*64
+    proof.write_text('after')
+    reads = []
+
+    def read(file, root):
+        reads.append(file)
+        return _status_read_bytes(file, root)
+
+    result = VerificationSnapshots(tmp_path, read).resolve(saved)
+    assert result['next'] == 'review_reference'
+    if changes:
+        assert proof not in reads
+        assert result == dict(next='review_reference', reasons=list(changes))
+    else:
+        assert reads.count(proof) == 1
+        assert result['view']['evidence_file'] == 'changed'
+
+
+def test_handoff_null_correction_and_replacement(tmp_path):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    from test_omc_pipeline_history import fixture, put
+    path, report = fixture(tmp_path)
+    ref = save(tmp_path)
+    original = VerificationSnapshots(tmp_path, _status_read_bytes)
+    saved = original.snapshot(ref)
+    pipeline = original.snapshot('pipeline:s:tests')
+    save(tmp_path, supersedes=ref[5:], result='failed')
+    report['checks']['tests']['evidence'] = 'changed'
+    put(path, report)
+    current = VerificationSnapshots(tmp_path, _status_read_bytes)
+    assert current.resolve(dict(saved, digest=None, context_digest=None))['next'] == 'review_reference'
+    assert current.notes is None
+    assert current.resolve(pipeline) == dict(next='review_reference', reasons=['digest'])
+    for i in range(2):
+        result = VerificationSnapshots(tmp_path, _status_read_bytes).resolve(saved)
+        assert result['next'] == 'review_reference' and 'view' not in result
+        if not i:
+            save(tmp_path, supersedes=ref[5:])
+
+
+def test_handoff_bounded_cache(tmp_path, monkeypatch):
+    import omc_verification as v
+    monkeypatch.setattr(v, '_SNAPSHOT_BYTE_LIMIT', 4)
+    reads = []
+    def read(path, root):
+        reads.append(path)
+        return b'1234'
+    s = v.VerificationSnapshots(tmp_path, read)
+    assert s.read(tmp_path/'a', tmp_path) == b'1234'
+    assert s.read(tmp_path/'b', tmp_path) == b'1234'
+    assert s.read(tmp_path/'a', tmp_path) == b'1234'
+    assert reads == [tmp_path/'a', tmp_path/'b', tmp_path/'a']
+
+
+def test_handoff_missing_note_and_unregistered_error(tmp_path, monkeypatch):
+    import omc_verification as v
+    from omc_state import _status_read_bytes
+    ref = save(tmp_path)
+    record = tmp_path / v.FOLDER / (ref[5:] + '.json')
+    before = v.VerificationSnapshots(tmp_path, _status_read_bytes)
+    saved = before.snapshot(ref)
+    binding = dict(version=1, project=before.project, ref=ref)
+    assert saved['digest'] == before.digest(dict(binding, record=json.loads(record.read_bytes())))
+    assert saved['context_digest'] == before.digest(dict(binding, context=[[ref[5:], None]]))
+    record.unlink()
+    after = v.VerificationSnapshots(tmp_path, _status_read_bytes)
+    result = after.resolve(saved)
+    assert result == dict(next='review_reference', reasons=['메모 누락 또는 손상'])
+
+    def unavailable(ref):
+        raise v.SnapshotUnavailable('private input')
+
+    monkeypatch.setattr(after, 'snapshot', unavailable)
+    assert after.resolve(saved) == dict(next='review_reference', reasons=['unavailable'])
+
+
+def test_cache_pressure_rejects_changed_replay(tmp_path, monkeypatch):
+    import omc_verification as v
+    monkeypatch.setattr(v, '_SNAPSHOT_BYTE_LIMIT', 4)
+    reads = iter([b'old', b'next', b'new'])
+    s = v.VerificationSnapshots(tmp_path, lambda *_: next(reads))
+    assert s.read(tmp_path/'a', tmp_path) == b'old'
+    assert s.read(tmp_path/'b', tmp_path) == b'next'
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            s.read(tmp_path/'a', tmp_path)
+
+
+def test_capacity_reason_does_not_mask_other_rows(tmp_path):
+    import omc_verification as v
+    from omc_state import _status_read_bytes
+    from test_omc_pipeline_history import fixture
+    path, _ = fixture(tmp_path)
+    proof = tmp_path/'proof'
+    proof.write_text('ok')
+    note = save(tmp_path, evidence_ref='proof')
+    other = save(tmp_path, target='other')
+    baseline = v.VerificationSnapshots(tmp_path, _status_read_bytes)
+    rows = [baseline.snapshot(ref) for ref in (note, 'pipeline:s:tests', other)]
+    for file in (proof, path):
+        with file.open('wb') as f:
+            f.truncate(8*1024*1024+1)
+    current = v.VerificationSnapshots(tmp_path, _status_read_bytes)
+    for row in rows[:2]:
+        result = current.resolve(row)
+        assert result['next'] == 'review_reference'
+        assert result['reasons'] == ['검증 조회 용량 제한']
+    assert current.resolve(rows[2])['next'] == 'check_environment'
+
+
+def test_cache_pressure_keeps_shared_report_and_digest(tmp_path, monkeypatch):
+    import omc_verification as v
+    from omc_state import _status_read_bytes
+    from test_omc_pipeline_history import fixture
+    report, _ = fixture(tmp_path)
+    monkeypatch.setattr(v, '_SNAPSHOT_BYTE_LIMIT', 4096)
+    (tmp_path/'large').write_bytes(b'x'*4096)
+    first = save(tmp_path, evidence_ref=str(report.relative_to(tmp_path)))
+    second = save(tmp_path, paths=['large'])
+    reads = []
+
+    def read(path, root):
+        reads.append(path)
+        return _status_read_bytes(path, root)
+
+    snapshots = v.VerificationSnapshots(tmp_path, read)
+    for ref in (first, second, 'pipeline:s:tests'):
+        assert snapshots.snapshot(ref, warnings=[])['digest']
+    assert reads.count(report) == 1
+    assert snapshots.read.size <= 4096
+    assert v.digest(tmp_path, 'large', snapshots.read)
+    assert reads.count(tmp_path/'large') == 1
+
+
+@pytest.mark.parametrize('change', ['changed', 'deleted', 'unreadable', 'unchanged'])
+def test_replay_conflict_shared_basis(tmp_path, monkeypatch, capsys, change):
+    import omc_context_save
+    import omc_state
+    import omc_verification as v
+    from test_omc_pipeline_history import fixture
+    fixture(tmp_path)
+    basis = tmp_path/'.omc/verification-bases/s/1.json'
+    ref = save(tmp_path, evidence_ref=str(basis.relative_to(tmp_path)))
+    (tmp_path/'evict').write_bytes(b'x'*4096)
+    other = save(tmp_path, target='other', paths=['evict'])
+    refs = [ref, other, 'pipeline:s:tests']
+    original = omc_state._status_read_bytes
+    baseline = v.VerificationSnapshots(tmp_path, original)
+    rows = [baseline.snapshot(key) for key in refs]
+    monkeypatch.setattr(v, '_SNAPSHOT_BYTE_LIMIT', 4096)
+    reads = []
+
+    def read(path, root):
+        if path == basis:
+            reads.append(path)
+            if len(reads) > 1:
+                if change == 'changed':
+                    return original(path, root) + b' '
+                if change == 'deleted':
+                    return None
+                if change == 'unreadable':
+                    raise PermissionError('private')
+        return original(path, root)
+
+    current = v.VerificationSnapshots(tmp_path, read)
+    assert current.resolve(rows[0])['next'] == 'check_environment'
+    assert current.resolve(rows[1])['next'] == 'check_environment'
+    expected = 'check_environment' if change == 'unchanged' else 'review_reference'
+    assert current.resolve(rows[2])['next'] == expected
+    assert current.resolve(rows[0])['next'] == expected
+    assert current.notes.show(ref)['next'] == expected
+    assert len(reads) == 2
+
+    reads.clear()
+    batch = v.VerificationSnapshots(tmp_path, read).resolve_many(rows)
+    assert [r['next'] for r in batch] == [expected, 'check_environment', expected]
+    assert len(reads) == 2
+    reads.clear()
+    monkeypatch.setattr(omc_state, '_status_read_bytes', read)
+    monkeypatch.setenv('OMC_WIP_PATH', str(tmp_path/'wip.json'))
+    assert omc_context_save.cmd_save(tmp_path, verification_refs=refs) == 0
+    err = capsys.readouterr().err
+    assert ('검증 참조 1 · 조회 중' in err) == (change != 'unchanged')
+    assert '검증 참조 2 ·' not in err and 'private' not in err
+    assert len(reads) == 2

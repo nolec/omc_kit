@@ -246,21 +246,30 @@ def _verification_payload(root, wip, refs):
         print("[WIP] Git에 검증 참조 ID가 노출될 수 있습니다. 최신·이전 메모의 추적 상태를 확인하세요.", file=sys.stderr)
 
     rows = []
-    for number, ref in enumerate(refs, 1):
+    notices = []
+    for ref in refs:
         reason = "프로젝트 또는 검증 모듈 확인 필요"
         if snapshots is not None:
             try:
                 warnings = []
                 rows.append(snapshots.snapshot(ref, warnings=warnings))
-                for warning in warnings:
-                    print(f"[WIP] 검증 참조 {number} · {warning}", file=sys.stderr)
+                notices.append(warnings)
                 continue
             except SnapshotUnavailable as error:
                 reason = str(error)
             except unavailable:
                 reason = "원본 또는 검증 근거 확인 필요"
         rows.append(dict(ref=ref, digest=None, context_digest=None))
-        print(f"[WIP] 검증 참조 {number} 미확인 · {reason}", file=sys.stderr)
+        notices.append([reason])
+
+    # A later Pipeline read can invalidate an earlier note's cached evidence.
+    for number, (row, warnings) in enumerate(zip(rows, notices), 1):
+        if row["digest"] is None:
+            print(f"[WIP] 검증 참조 {number} 미확인 · {warnings[0]}", file=sys.stderr)
+            continue
+        replay = snapshots.replay_warning(row["ref"])
+        for warning in ([replay] if replay else warnings):
+            print(f"[WIP] 검증 참조 {number} · {warning}", file=sys.stderr)
     return dict(verification_version=1, verification_refs=rows,
                 verification_project_digest=snapshots.project if snapshots else None)
 

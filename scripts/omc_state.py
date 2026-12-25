@@ -4176,8 +4176,10 @@ def _status_read_bytes(path: Path, root: Path) -> bytes | None:
 def _status_bytes_from_fd(fd: int) -> bytes:
     info = os.fstat(fd)
     limit = 8 * 1024 * 1024
-    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError('state_not_bounded_regular_file')
+    if info.st_size > limit:
+        raise ValueError('state_too_large')
     with os.fdopen(fd, 'rb', closefd=False) as source:
         raw = source.read(limit + 1)
     if len(raw) > limit:
