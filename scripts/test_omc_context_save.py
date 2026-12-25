@@ -1006,3 +1006,26 @@ def test_restore_same_clipped_labels_different_paths(tmp_path, wip_fixture):
     assert '결과 상충' not in out and 'hidden-' not in out
     assert out.count('관련 파일 범위 다름') == 2
     assert '#1 · #2 관련 파일 범위 다름' in out and '#1 · #3 관련 파일 범위 다름' in out
+
+
+def test_verification_handoff_is_opt_in_per_save(wip_fixture, tmp_path):
+    from test_omc_pipeline_history import fixture
+    wip, env = wip_fixture
+    fixture(tmp_path)
+    ref = 'pipeline:s:tests'
+    assert _save_refs(env, ref).returncode == 0
+    attached = wip.read_bytes()
+    assert '[OMC 검증 판정]' in _run('restore', env=env).stdout
+    for text in ('일반 작업', '상세 조회용 ' + ref):
+        assert _run('save', '--remaining', text, env=env).returncode == 0
+        assert not any(key.startswith('verification_') for key in json.loads(wip.read_bytes()))
+        output = _run('restore', env=env).stdout
+        assert text in output and '[OMC 검증 판정]' not in output
+        if text == '일반 작업':
+            assert wip.with_name('latest.previous.json').read_bytes() == attached
+            assert '[OMC 검증 판정]' in _run('restore', '--previous', env=env).stdout
+
+
+def test_save_help_explains_optional_verification():
+    help_text = ' '.join(_run('save', '--help').stdout.split())
+    assert '기본값' in help_text and '최대 3개' in help_text

@@ -574,7 +574,7 @@ def main() -> None:
     p_save.add_argument("--decisions", default="", help="완료된 결정 사항")
     p_save.add_argument("--decision-id", action="append", help="장기 결정 ID (반복 가능)")
     p_save.add_argument("--verification-ref", action="append", metavar="REF",
-                        help="검증 기록 참조만 저장 (note:ID 또는 pipeline:SESSION:CHECK, 최대 3개)")
+                        help="검증 기록 연결 (note:ID 또는 pipeline:SESSION:CHECK, 중복 제외 최대 3개, 기본값은 연결 없음)")
     p_save.add_argument("--remaining", default="", help="남은 작업")
     p_save.add_argument("--failed", default="", help="실패한 접근 방법")
 
