@@ -344,3 +344,69 @@ def test_corrupt_child_is_scoped_by_valid_marker(tmp_path):
     assert show(tmp_path, first, 1)["record_status"] == "incomplete"
     assert show(tmp_path, second, 1)["missing_correction"]
     assert show(tmp_path, other)["record_status"] == "valid"
+
+
+@pytest.mark.parametrize('raw', [
+    '{"obj":{"x":1,"x":2}}', '{"val":NaN}', '{"val":Infinity}',
+    '{"val":-Infinity}', '{"val":1e999}',
+])
+def test_verification_rejects_ambiguous_json(raw):
+    from omc_verification import decode_object
+    with pytest.raises(ValueError):
+        decode_object(raw)
+
+
+def test_duplicate_input_is_rejected_before_publish(tmp_path):
+    raw = '{"result":"failed",' + json.dumps(BASE)[1:]
+    p = subprocess.run([sys.executable, '-B', str(CLI), 'state', 'verification', 'record',
+                        '--stdin', '--target', str(tmp_path), '--json'],
+                       input=raw, capture_output=True, text=True)
+    assert p.returncode == 2 and json.loads(p.stdout)['status'] == 'invalid'
+    assert not (tmp_path / FOLDER).exists()
+
+
+def test_shared_evidence_read_once_for_multiple_snapshots(tmp_path):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    evidence = tmp_path/'proof.txt'
+    evidence.write_text('original')
+    refs = [save(tmp_path, target=t, evidence_ref=evidence.name) for t in ('A', 'B', 'C')]
+    evidence.write_text('modified')
+    reads = []
+
+    def read(path, root):
+        reads.append(path)
+        return _status_read_bytes(path, root)
+
+    snapshots = VerificationSnapshots(tmp_path, read)
+    for ref in refs:
+        warnings = []
+        assert snapshots.snapshot(ref, warnings=warnings)['digest']
+        assert len(warnings) == 1 and '근거 파일 변경' in warnings[0]
+    assert reads.count(evidence) == 1
+
+
+def test_shared_evidence_failure_cached_only_for_one_command(tmp_path):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    evidence = tmp_path/'proof.txt'
+    evidence.write_text('original')
+    refs = [save(tmp_path, target=t, evidence_ref=evidence.name) for t in ('A', 'B')]
+    reads = []
+
+    def read(path, root):
+        if path == evidence:
+            reads.append(path)
+            if len(reads) == 1:
+                raise PermissionError
+        return _status_read_bytes(path, root)
+
+    snapshots = VerificationSnapshots(tmp_path, read)
+    for ref in refs:
+        warnings = []
+        snapshots.snapshot(ref, warnings=warnings)
+        assert len(warnings) == 1 and '근거 파일 확인 불가' in warnings[0]
+    assert len(reads) == 1
+    warnings = []
+    VerificationSnapshots(tmp_path, read).snapshot(refs[0], warnings=warnings)
+    assert not warnings and len(reads) == 2

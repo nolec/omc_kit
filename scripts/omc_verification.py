@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import omc_lesson as lesson
 
+PIPELINE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 FOLDER = Path(".omc/state/verification-notes")
 CHOICES = {
     "environment": ("local", "mock", "qa", "production", "unknown"),
@@ -48,6 +50,10 @@ def register(sub):
     for cmd in (record, show, find):
         cmd.add_argument("--target", type=Path, default=Path.cwd())
         cmd.add_argument("--json", action="store_true")
+
+
+class SnapshotUnavailable(ValueError):
+    """Only fixed, non-sensitive reasons may be shown by WIP save."""
 
 
 def require(condition):
@@ -135,13 +141,33 @@ def validate(data):
         require(valid_id(data["supersedes"]))
 
 
+def _unique(pairs):
+    value = dict(pairs)
+    require(len(value) == len(pairs))
+    return value
+
+
+def decode_object(raw):
+    """Reject ambiguous keys and non-finite numbers before validation or hashing."""
+    def finite(token):
+        number = float(token)
+        require(math.isfinite(number))
+        return number
+
+    def invalid(_):
+        raise ValueError('nonfinite')
+    value = json.loads(raw, object_pairs_hook=_unique, parse_constant=invalid, parse_float=finite)
+    require(isinstance(value, dict))
+    return value
+
+
 def load_note(root, key, read):
     require(valid_id(key))
     raw = read(root / FOLDER / (key + ".json"), root)
     if raw is None:
         return None
     require(len(raw) <= 65536)
-    note = json.loads(raw.decode())
+    note = decode_object(raw.decode())
     require(isinstance(note, dict) and set(note) == {
         "schema_version", "id", "created_at", "report", "files", "evidence_sha256"})
     require(note["schema_version"] in (1, 2) and note["id"] == key)
@@ -206,7 +232,7 @@ def marker_name(parent, child):
 def record(root, folder, read):
     raw = sys.stdin.buffer.read(8193)
     require(len(raw) <= 8192)
-    data = json.loads(raw.decode())
+    data = decode_object(raw.decode())
     validate(data)
     parent = data.get("supersedes")
     if parent:
@@ -252,12 +278,17 @@ def record(root, folder, read):
     return {"status": "recorded", "ref": "note:" + key}
 
 
+_READ_FAILED = object()
+
+
 def compare(root, name, expected, read, cache):
-    try:
-        if name not in cache:
+    if name not in cache:
+        try:
             cache[name] = digest(root, name, read)
-        actual = cache[name]
-    except ERRORS:
+        except ERRORS:
+            cache[name] = _READ_FAILED
+    actual = cache[name]
+    if actual is _READ_FAILED:
         return "unknown"
     if actual is None:
         return "missing"
@@ -276,13 +307,16 @@ def details(root, note, view, read, cache):
     if "evidence_ref" in data:
         evidence = compare(root, data["evidence_ref"], note["evidence_sha256"], read, cache)
         status = "evidence_attached" if evidence == "unchanged" else "unavailable"
-    if view["review_required"] or status == "unavailable":
+    # An empty scope has no comparisons. An unreadable registered file needs
+    # review even if another file already established a change.
+    if view["review_required"] or status == "unavailable" or "unknown" in states:
         action = "review_reference"
     elif files == "changed" or data["result"] != "passed":
         action = "rerun_scope"
     else:
         action = "check_environment"
     return dict({**data, **view},
+                review_required=action == "review_reference",
                 snapshot_origin="record_time", files_since_record=files,
                 execution_code_match="unknown", environment_match="unknown",
                 evidence_file=evidence, evidence_status=status, next=action)
@@ -320,7 +354,7 @@ class NoteIndex:
                     pair = (parent, child)
                     link(parent, child)
                     self.children[parent].add(child)
-                    require(json.loads(read(path, root)) == {"parent": parent, "child": child})
+                    require(decode_object(read(path, root)) == {"parent": parent, "child": child})
                     markers.add(pair)
                 else:
                     note = load_note(root, path.stem, read)
@@ -406,9 +440,23 @@ class NoteIndex:
                     missing_correction=key in self.missing, review_required=review,
                     **{k: data[k] for k in ("target", "action", "source", "result", "environment", "method")})
 
+    def snapshot_inputs(self, key):
+        # Only a verified leaf has a single unambiguous chain of corrections.
+        if key not in self.notes:
+            raise SnapshotUnavailable("메모 누락 또는 손상")
+        if self.summary(key)["review_required"]:
+            raise SnapshotUnavailable("정정·충돌 또는 계보 손상")
+        chain = []
+        current = key
+        while current:
+            parent = self.notes[current]["report"].get("supersedes")
+            chain.append((current, parent))
+            current = parent
+        return self.notes[key], sorted(chain)
+
     def show(self, ref):
-        key = ref.removeprefix("note:")
-        require(ref.startswith("note:") and valid_id(key))
+        kind, key = parse_ref(ref)
+        require(kind == "note")
         if key not in self.notes:
             path = self.folder / (key + ".json")
             return {"status": "invalid" if path.is_symlink() or path.exists() else "absent"}
@@ -454,6 +502,76 @@ class NoteIndex:
                     items=items, omitted=dict(omitted))
 
 
+def valid_pipeline_id(key):
+    return isinstance(key, str) and PIPELINE_ID.fullmatch(key) and not sensitive(key)
+
+
+def parse_ref(value):
+    """Validate identifiers separately so the delimiter is never a secret assignment."""
+    require(isinstance(value, str))
+    parts = value.split(":")
+    require((len(parts) == 2 and parts[0] == "note" and valid_id(parts[1]) and not sensitive(parts[1]))
+            or (len(parts) == 3 and parts[0] == "pipeline"
+                and all(valid_pipeline_id(key) for key in parts[1:])))
+    return parts
+
+
+def selected_refs(values):
+    refs = []
+    for value in values:
+        parse_ref(value)
+        if value not in refs:
+            refs.append(value)
+            require(len(refs) <= 3)
+    return refs
+
+
+def _snapshot_warning(view):
+    """Render the action from show without reclassifying the stored result."""
+    if view["next"] == "review_reference":
+        reason = {"missing": "근거 파일 누락", "changed": "근거 파일 변경",
+                  "unknown": "근거 파일 확인 불가"}.get(view["evidence_file"])
+        if not reason:
+            reason = "관련 파일 비교 불가" if "files_since_record" in view else "검증 기준 축약 또는 가림"
+        return reason + " · 원본 검토 필요"
+    if view["next"] == "rerun_scope":
+        reason = ("검증 기록 이후 관련 파일 변경" if view.get("files_since_record") == "changed"
+                  else "기록상 미통과")
+        return reason + " · 해당 범위 재검증 필요"
+    return None
+
+
+class VerificationSnapshots:
+    """One explicit selection per command. Never look up a replacement record."""
+    def __init__(self, root, read):
+        from omc_pipeline_guard import _basis_digest
+        self.root = root.resolve(strict=True)
+        self.read = read
+        self.digest = _basis_digest
+        self.project = self.digest({"version": 1, "root": str(self.root)})
+        self.notes = self.pipeline = None
+
+    def snapshot(self, ref, *, warnings=None):
+        kind, *keys = parse_ref(ref)
+        if kind == "note":
+            if self.notes is None:
+                self.notes = NoteIndex(self.root, self.read)
+            record, context = self.notes.snapshot_inputs(keys[0])
+        else:
+            from omc_pipeline_history import PipelineHistory
+            if self.pipeline is None:
+                self.pipeline = PipelineHistory(self.root, self.read)
+            record, context = self.pipeline.snapshot_inputs(*keys)
+        if warnings is not None:
+            view = self.notes.show(ref) if kind == "note" else self.pipeline.show(*keys)
+            warning = _snapshot_warning(view)
+            if warning:
+                warnings.append(warning)
+        binding = dict(version=1, project=self.project, ref=ref)
+        return dict(ref=ref, digest=self.digest(dict(binding, record=record)),
+                    context_digest=self.digest(dict(binding, context=context)))
+
+
 def run(args, read):
     pipeline = False
     try:
@@ -464,13 +582,13 @@ def run(args, read):
             pipeline = args.session_id is not None
             require(not (pipeline and args.environment) and (pipeline or not args.all))
         elif args.action == "show":
-            pipeline = args.ref.startswith("pipeline:")
+            kind, *keys = parse_ref(args.ref)
+            pipeline = kind == "pipeline"
         if pipeline:
             import omc_pipeline_history as history
             reports = history.PipelineHistory(root, read)
             if args.action == "show":
-                _, sid, key = args.ref.split(":")
-                result = reports.show(sid, key)
+                result = reports.show(*keys)
             else:
                 result = reports.find(args.session_id, args.all)
         elif args.action == "record":
@@ -504,7 +622,7 @@ def run(args, read):
                       "정정 누락" if item["missing_correction"] else "")
             if "next" in item:
                 print("기대", item["expected"], "관찰", item["observed"])
-                print("저장 이후 파일", item["files_since_record"], "근거", item["evidence_status"],
+                print("검증 기록 이후 관련 파일", item["files_since_record"], "근거", item["evidence_status"],
                       "다음 확인", item["next"])
         if result.get("omitted"):
             print("생략한 기록", result["omitted"])

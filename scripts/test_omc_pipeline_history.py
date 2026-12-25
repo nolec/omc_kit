@@ -344,6 +344,18 @@ def test_visual_history(tmp_path, dual, defect):
     assert show(tmp_path, ref)['evidence_status'] == 'receipt_verified'
     assert call(tmp_path, 'find', '--session-id', 's')['items'][0]['judgment_scope'] == 'stored_pixels'
     if dual:
+        from omc_verification import VerificationSnapshots
+        from omc_state import _status_read_bytes
+        before = VerificationSnapshots(tmp_path, _status_read_bytes).snapshot(ref)
+        artifact = tmp_path / refs[1]['path']
+        updated = json.loads(artifact.read_bytes())
+        updated['capture_id'] = 'second-run'
+        put(artifact, updated)
+        refs[1]['sha256'] = visual.sha(artifact.read_bytes())
+        put(path, report)
+        after = VerificationSnapshots(tmp_path, _status_read_bytes).snapshot(ref)
+        assert before['digest'] != after['digest']
+        assert before['context_digest'] == after['context_digest']
         refs.pop()
         put(path, report)
     else:
@@ -419,3 +431,44 @@ def test_structured_label_bounds_and_duplicate_keys():
     assert sensitive(r'{"args":["--pass\u0077ord","demo"],"args":[]}')
     assert sensitive('[' * 20 + '0' + ']' * 20)
     assert sensitive('["' + 'a' * 65536 + '"]')
+
+
+@pytest.mark.parametrize('size', [0, 1, 12])
+def test_sensitive_id_isolated_in_find(tmp_path, size):
+    secret = 'sk-' + 'x'*22
+    names = [f'c{i}' for i in range(size)]
+    fixture(tmp_path, [secret, *names])
+    for flags in [(), ('--all',)]:
+        out = call(tmp_path, 'find', '--session-id', 's', *flags, code=1)
+        assert out['status'] == 'incomplete' and secret not in str(out)
+        assert out['counts']['unknown'] == out['redacted_count'] == 1
+        assert out['review_required_count'] == out['omitted_review_required'] == 1
+        assert out['counts'].get('passed', 0) == size
+        expected = names if flags else names[:10]
+        assert [r['ref'] for r in out['items']] == ['pipeline:s:' + name for name in expected]
+        assert out['omitted'] + len(out['items']) == size + 1
+    from test_omc_verification import CLI
+    p = subprocess.run([sys.executable, '-B', str(CLI), 'state', 'verification', 'find',
+                        '--session-id', 's', '--target', str(tmp_path)], text=True, capture_output=True)
+    assert p.returncode == 1 and secret not in p.stdout + p.stderr
+    assert '민감 ID 1' in p.stdout
+    show(tmp_path, 'pipeline:s:' + secret, code=2)
+
+
+def test_oversized_check_isolated_without_weakening_session_binding(tmp_path):
+    long_ids = ['x'*129, 'sk-' + 'x'*126]
+    normal = 'c'*128
+    fixture(tmp_path, [normal, *long_ids, 'sk-' + 'y'*22])
+    out = call(tmp_path, 'find', '--session-id', 's', '--all', code=1)
+    assert out['counts'] == {'passed': 1, 'unknown': 3}
+    assert out['oversized_count'] == 2 and out['redacted_count'] == 1
+    assert out['review_required_count'] == out['omitted_review_required'] == out['omitted'] == 3
+    assert show(tmp_path, 'pipeline:s:' + normal)['result'] == 'passed'
+    for key in long_ids:
+        assert key not in str(out)
+        show(tmp_path, 'pipeline:s:' + key, code=2)
+    path = tmp_path/'.omc/verification/s.json'
+    report = json.loads(path.read_bytes())
+    del report['checks'][long_ids[0]]
+    put(path, report)
+    assert show(tmp_path, 'pipeline:s:' + normal, code=1)['result'] == 'unknown'

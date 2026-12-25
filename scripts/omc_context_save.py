@@ -2,7 +2,7 @@
 omc_context_save.py — WIP 작업 컨텍스트 구조화 저장/복원
 
 사용법:
-  python3 scripts/omc_context_save.py save [--decisions "..."] [--remaining "..."] [--failed "..."]
+  python3 scripts/omc_context_save.py save [--decisions "..."] [--remaining "..."] [--failed "..."] [--verification-ref REF]
   python3 scripts/omc_context_save.py restore [--previous]
   python3 scripts/omc_context_save.py status
 """
@@ -206,14 +206,68 @@ def _print_previous_hint(wip: Path) -> None:
         pass
 
 
+def _verification_payload(root, wip, refs):
+    from omc_verification import ERRORS, SnapshotUnavailable, VerificationSnapshots
+    unavailable = ERRORS + (ImportError, AttributeError, IndexError, ArithmeticError)
+    snapshots = None
+    try:
+        from omc_state import _status_read_bytes
+        snapshots = VerificationSnapshots(root, _status_read_bytes)
+    except unavailable:
+        pass
+
+    private = False
+    if snapshots is not None:
+        try:
+            from omc_state import _status_git_env, _status_git
+            env = _status_git_env()
+            paths = [str(p.absolute().relative_to(snapshots.root))
+                     for p in (wip, _previous_path(wip))]
+            private = env is not None and all(
+                _status_git(snapshots.root, env, "check-ignore", "-q", "--", name).returncode == 0
+                for name in paths)
+        except unavailable + (subprocess.TimeoutExpired,):
+            pass
+    if not private:
+        print("[WIP] Git에 검증 참조 ID가 노출될 수 있습니다. 최신·이전 메모의 추적 상태를 확인하세요.", file=sys.stderr)
+
+    rows = []
+    for number, ref in enumerate(refs, 1):
+        reason = "프로젝트 또는 검증 모듈 확인 필요"
+        if snapshots is not None:
+            try:
+                warnings = []
+                rows.append(snapshots.snapshot(ref, warnings=warnings))
+                for warning in warnings:
+                    print(f"[WIP] 검증 참조 {number} · {warning}", file=sys.stderr)
+                continue
+            except SnapshotUnavailable as error:
+                reason = str(error)
+            except unavailable:
+                reason = "원본 또는 검증 근거 확인 필요"
+        rows.append(dict(ref=ref, digest=None, context_digest=None))
+        print(f"[WIP] 검증 참조 {number} 미확인 · {reason}", file=sys.stderr)
+    return dict(verification_version=1, verification_refs=rows,
+                verification_project_digest=snapshots.project if snapshots else None)
+
+
 def cmd_save(
     root: Path,
     decisions: str = "",
     remaining: str = "",
     failed_approaches: str = "",
     decision_ids: list[str] | None = None,
+    verification_refs: list[str] | None = None,
 ) -> int:
     wip = _wip_path(root)
+
+    if verification_refs:
+        try:
+            from omc_verification import selected_refs
+            verification_refs = selected_refs(verification_refs)
+        except (ImportError, TypeError, ValueError):
+            print("[WIP] 검증 참조 형식과 개수(중복 제외 최대 3개)를 확인하세요.", file=sys.stderr)
+            return 1
 
     git = _git_context(root)
     payload = {
@@ -240,6 +294,8 @@ def cmd_save(
                 digests[key] = None
         payload["decision_digests"] = digests
         payload["decision_retractions"] = retractions
+    if verification_refs:
+        payload.update(_verification_payload(root, wip, verification_refs))
     try:
         _save_wip(wip, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
     except ValueError as error:
@@ -373,6 +429,8 @@ def main() -> None:
     p_save = sub.add_parser("save", help="현재 작업 컨텍스트를 저장합니다")
     p_save.add_argument("--decisions", default="", help="완료된 결정 사항")
     p_save.add_argument("--decision-id", action="append", help="장기 결정 ID (반복 가능)")
+    p_save.add_argument("--verification-ref", action="append", metavar="REF",
+                        help="검증 기록 참조만 저장 (note:ID 또는 pipeline:SESSION:CHECK, 최대 3개)")
     p_save.add_argument("--remaining", default="", help="남은 작업")
     p_save.add_argument("--failed", default="", help="실패한 접근 방법")
 
@@ -388,6 +446,7 @@ def main() -> None:
             root,
             decisions=args.decisions,
             decision_ids=args.decision_id,
+            verification_refs=args.verification_ref,
             remaining=args.remaining,
             failed_approaches=args.failed,
         ))

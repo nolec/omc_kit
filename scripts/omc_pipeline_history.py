@@ -10,27 +10,13 @@ from pathlib import Path
 import re
 
 import omc_pipeline_guard as guard
-from omc_verification import ERRORS, require, sensitive
+from omc_verification import (ERRORS, PIPELINE_ID as ID, SnapshotUnavailable,
+                              decode_object as _decode, require, sensitive, valid_pipeline_id)
 from omc_lesson import _short
 
-ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 HASH = re.compile('[a-f0-9]{64}')
 INVALID = ERRORS + (AttributeError, IndexError, ImportError, ArithmeticError)
 ORDER = ('unknown', 'failed', 'blocked', 'unrun', 'passed')
-
-
-def _unique(pairs):
-    value = dict(pairs)
-    require(len(value) == len(pairs))
-    return value
-
-
-def _decode(raw):
-    def invalid(_):
-        raise ValueError('nonfinite')
-    value = json.loads(raw, object_pairs_hook=_unique, parse_constant=invalid)
-    require(isinstance(value, dict))
-    return value
 
 
 def _labels(definition):
@@ -149,14 +135,14 @@ class PipelineHistory:
         basis = guard._validate_basis(_decode(self._raw(
             f'.omc/verification-bases/{sid}/{revision}.json')), sid)
         definitions = {c['id']: c for c in basis['checks']}
-        require(all(ID.fullmatch(key) for key in definitions))
+        # Bind the full Guard key set before filtering unprintable IDs in find().
         require(report['session_id'] == sid and basis['revision'] == revision
                 and report['basis_sha256'] == guard._basis_digest(basis)
                 and isinstance(report['checks'], dict) and report['checks'].keys() == definitions.keys())
         return dict(status='found', basis=basis, report=report, definitions=definitions)
 
     def session(self, sid):
-        require(ID.fullmatch(sid))
+        require(valid_pipeline_id(sid))
         if sid not in self.sessions:
             try:
                 self.sessions[sid] = self._load(sid)
@@ -313,7 +299,7 @@ class PipelineHistory:
         return view
 
     def show(self, sid, key):
-        require(ID.fullmatch(key))
+        require(valid_pipeline_id(key))
         session = self.session(sid)
         if (sid, key) not in self.items:
             if session['status'] != 'found':
@@ -333,24 +319,50 @@ class PipelineHistory:
             result['truncated_fields'] = result['truncated_fields'].copy()
         return result
 
+    def snapshot_inputs(self, sid, key):
+        from omc_visual_check import CHECK_ID
+        view = self.show(sid, key)
+        if view['status'] == 'absent':
+            raise SnapshotUnavailable('보고서 또는 항목 누락')
+        if view['status'] != 'found' or view['result'] == 'unknown':
+            raise SnapshotUnavailable('승인 기준 또는 검증 근거 확인 필요')
+        session = self.session(sid)
+        report = session['report']
+        record = dict(basis_sha256=report['basis_sha256'], check=report['checks'][key])
+        if key == CHECK_ID and 'visual_result_set' in report:
+            record['visual_result_set'] = report['visual_result_set']
+        return record, dict(revision=session['basis']['revision'], ids=sorted(session['definitions']))
+
     def find(self, sid, all_items=False):
         session = self.session(sid)
         if session['status'] != 'found':
-            return dict(session, items=[], counts={}, omitted=0,
+            return dict(session, items=[], counts={}, omitted=0, redacted_count=0, oversized_count=0,
                         review_required_count=0, omitted_review_required=0)
         rows = []
+        redacted = oversized = 0
         for key in session['definitions']:
+            # Never construct a printable ref or inspect evidence for hidden IDs.
+            if not ID.fullmatch(key):
+                oversized += 1
+                continue
+            if sensitive(key):
+                redacted += 1
+                continue
             item = self.show(sid, key)
             rows.append({name: item[name] for name in (
                 'ref', 'result', 'status', 'evidence_status', 'test_count', 'failed_count',
                 'judgment_scope', 'review_required')})
         rows.sort(key=lambda row: (ORDER.index(row['result']), not row['review_required']))
         counts = Counter(r['result'] for r in rows)
+        hidden = redacted + oversized
+        if hidden:
+            counts['unknown'] += hidden
         limit = len(rows) if all_items else 10
         return dict(status='incomplete' if counts['unknown'] else 'found', counts=dict(counts),
-                    review_required_count=sum(row['review_required'] for row in rows),
-                    omitted_review_required=sum(row['review_required'] for row in rows[limit:]),
-                    items=rows[:limit], omitted=max(0, len(rows)-limit))
+                    redacted_count=redacted, oversized_count=oversized,
+                    review_required_count=hidden + sum(row['review_required'] for row in rows),
+                    omitted_review_required=hidden + sum(row['review_required'] for row in rows[limit:]),
+                    items=rows[:limit], omitted=hidden + max(0, len(rows)-limit))
 
 
 def display(result):
@@ -358,6 +370,10 @@ def display(result):
     if 'items' in result:
         print('판정별 건수', result['counts'], '생략', result['omitted'], '· 실행 수 미표시 항목은 건수 미확인')
         print('검토 필요', result['review_required_count'], '그중 생략', result['omitted_review_required'])
+        if result['oversized_count']:
+            print('생략 항목 중 길이 초과 ID', result['oversized_count'], '건 · 판정 미확인')
+        if result['redacted_count']:
+            print('생략 항목 중 민감 ID', result['redacted_count'], '건 · 판정 미확인')
     for row in result.get('items', [result]):
         print(row['ref'], '과거 판정', row['result'], row['evidence_status'])
         if row.get('review_required'):
