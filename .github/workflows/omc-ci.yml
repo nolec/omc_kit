@@ -6,6 +6,17 @@ on:
   pull_request:
     branches: ["**"]
 
+permissions:
+  contents: read
+
+env:
+  # RED and GREEN can rewrite an equal-length file within one second.
+  PYTHONDONTWRITEBYTECODE: "1"
+  GIT_AUTHOR_NAME: OMC CI
+  GIT_AUTHOR_EMAIL: ci@example.invalid
+  GIT_COMMITTER_NAME: OMC CI
+  GIT_COMMITTER_EMAIL: ci@example.invalid
+
 jobs:
   test:
     name: OMC TDD Gate (ubuntu)
@@ -25,11 +36,27 @@ jobs:
       - name: Install CI dependencies
         run: python3 -m pip install -r scripts/requirements-ci.txt
 
-      # 셸 의존 테스트(test_omc_pipeline_check_exit, test_omc_post_file_check)는
-      # macOS mktemp --suffix 이슈 + 호스트 환경 의존성으로 ubuntu-latest에서 제외
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install isolated native validation tools
+        run: |
+          tools="$RUNNER_TEMP/omc-tools"
+          npm install --prefix "$tools" --no-audit --no-fund --no-save \
+            jest@29.7.0 ts-node@10.9.2 typescript@5.6.3 playwright@1.56.1 \
+            @openai/codex@0.57.0 @anthropic-ai/claude-code@2.0.31
+          "$tools/node_modules/.bin/playwright" install --with-deps chromium
+          echo "OMC_NATIVE_RED_NODE_MODULES=$tools/node_modules" >> "$GITHUB_ENV"
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # The evidence validator rejects the system temporary directory.
       - name: Run unit tests (shell-independent)
         run: |
-          python3 -m pytest scripts/ -q \
+          base=$(mktemp -d "$HOME/omc-ci.XXXXXXXX")
+          python3 -m pytest scripts/ -q --basetemp "$base/tests" \
+            --ignore=scripts/test_omc_termination_observer.py \
+            --ignore=scripts/test_omc_prompt_inject.py \
             --ignore=scripts/test_omc_pipeline_check_exit.py \
             --ignore=scripts/test_omc_post_file_check.py \
             --ignore=scripts/test_omc_pipeline_check_gemini.py
@@ -84,11 +111,12 @@ jobs:
       - name: Install CI dependencies
         run: python3 -m pip install -r scripts/requirements-ci.txt
 
-      # ubuntu에서 제외한 셸 의존 테스트 3개를 macOS에서 실행
-      # (mktemp /tmp/ 형식 사용 — macOS/Linux 공통 호환)
+      # Darwin ABI and Bash-compatible sh are required by these fixtures.
       - name: Run shell-dependent tests
         run: |
           python3 -m pytest \
+            scripts/test_omc_termination_observer.py \
+            scripts/test_omc_prompt_inject.py \
             scripts/test_omc_pipeline_check_exit.py \
             scripts/test_omc_post_file_check.py \
             scripts/test_omc_pipeline_check_gemini.py \
