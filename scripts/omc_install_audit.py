@@ -12,7 +12,7 @@ from pathlib import Path
 
 from omc_hook_contract import inspect_wip_notice_hooks
 from omc_git_hooks import resolve_completion_hook
-from omc_source_hash import source_sha256 as _source_sha256
+from omc_source_hash import optional_conflicts, profile_sha256, receipt_options, script_names, source_sha256 as _source_sha256
 from omc_quality_gate import readiness as _quality_gate_readiness
 import omc_version as _version
 from omc_setup_gitignore import local_runtime_paths, _safe_relative_path
@@ -482,6 +482,19 @@ def audit_target(
         current_source_sha256,
         source_freshness_reason,
     ) = _source_freshness(source_path, metadata_source_sha256)
+    profile_status = "legacy"
+    if has_receipt and "script_profile" in receipt:
+        profile_status = "unknown"
+        try:
+            required = script_names(**receipt_options(receipt))
+            if optional_conflicts(resolved, receipt):
+                profile_status = "local_conflict"
+                verification_errors.append("profile:local_conflict")
+            elif current_source_sha256 and receipt.get("profile_sha256"):
+                matches = profile_sha256(Path(source_path).expanduser().resolve(), required) == receipt["profile_sha256"]
+                profile_status = "up_to_date" if matches else "update_available"
+        except (ValueError, OSError):
+            profile_status = "unknown"
     if source_freshness_status == "update_available":
         verification_errors.append("source:update-available")
     elif source_freshness_status == "unknown":
@@ -528,6 +541,7 @@ def audit_target(
         "installed_integrity_status": installed_integrity_status,
         "core_usage_readiness": core_usage_readiness,
         "source_freshness_status": source_freshness_status,
+        "profile_freshness_status": profile_status,
         "quality_gate_readiness": _quality_gate_readiness(resolved),
         "quality_gate_scope": "delivery_validation",
         "quality_gate_core_impact": "does_not_block_core_usage",
@@ -549,6 +563,8 @@ def _render_text(results: list[dict[str, object]]) -> str:
         lines.append(f"installed_integrity_status: {item['installed_integrity_status']}")
         lines.append(f"core_usage_readiness: {item['core_usage_readiness']}")
         lines.append(f"source_freshness_status: {item['source_freshness_status']}")
+        if "profile_freshness_status" in item:
+            lines.append(f"profile_freshness_status: {item['profile_freshness_status']}")
         lines.append(f"quality_gate_readiness: {item['quality_gate_readiness']}")
         lines.append(f"quality_gate_scope: {item['quality_gate_scope']}")
         lines.append(f"quality_gate_core_impact: {item['quality_gate_core_impact']}")

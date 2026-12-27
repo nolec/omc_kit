@@ -33,6 +33,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check OMC deployment inventory
+        run: python3 -B scripts/omc_source_hash.py
+
       - name: Install CI dependencies
         run: python3 -m pip install -r scripts/requirements-ci.txt
 

@@ -51,6 +51,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ == "__main__":
+    from omc_source_hash import automation_available
+    if not automation_available(Path(__file__).resolve().parents[1]):
+        print("Autopilot requires --with-omc-autopilot or --with-research-tasks.", file=sys.stderr)
+        raise SystemExit(2)
+
 import omc_utils
 import omc_cost
 import omc_exec

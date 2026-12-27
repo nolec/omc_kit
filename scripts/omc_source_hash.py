@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import json
 from pathlib import Path
 from typing import Iterator
 
@@ -165,16 +166,120 @@ def _is_candidate_file(source_kit: Path, path: Path) -> bool:
     )
 
 
+# Independent of files found in the consumer checkout.
+BASE_SCRIPTS = frozenset(DEPLOYED_SCRIPT_EXTRAS) | frozenset({
+    "omc_chat.py",
+    "omc_codex_hook_status.py",
+    "omc_completion_observation.py",
+    "omc_context.py",
+    "omc_context_save.py",
+    "omc_cost.py",
+    "omc_decision_input.py",
+    "omc_doctor.py",
+    "omc_domain.py",
+    "omc_edit_resume.py",
+    "omc_exec.py",
+    "omc_git_hooks.py",
+    "omc_guard.py",
+    "omc_home_observation.py",
+    "omc_hook_contract.py",
+    "omc_hooks.py",
+    "omc_hub_push.py",
+    "omc_install_audit.py",
+    "omc_installation_registry.py",
+    "omc_lesson.py",
+    "omc_native_command.py",
+    "omc_native_red_evidence.py",
+    "omc_observation_install_continuity.py",
+    "omc_observed_completion.py",
+    "omc_output_contract.py",
+    "omc_peer_review.py",
+    "omc_pipeline_guard.py",
+    "omc_pipeline_history.py",
+    "omc_plan_benchmark.py",
+    "omc_plan_candidate_universe.py",
+    "omc_plan_context_selection.py",
+    "omc_plan_pilot.py",
+    "omc_plan_runtime_pilot.py",
+    "omc_preregistration_registry.py",
+    "omc_quality_gate.py",
+    "omc_review_snapshot.py",
+    "omc_rfc3161_timestamp.py",
+    "omc_role_suggest.py",
+    "omc_run.py",
+    "omc_scope_check.py",
+    "omc_setup_gitignore.py",
+    "omc_ship_preflight.py",
+    "omc_skill_check.py",
+    "omc_skill_effectiveness_cohort.py",
+    "omc_skill_effectiveness_cohort_v3.py",
+    "omc_source_hash.py",
+    "omc_state.py",
+    "omc_sync_ssot.py",
+    "omc_tdd_check.py",
+    "omc_test_suite.py",
+    "omc_utils.py",
+    "omc_validation_command.py",
+    "omc_verification.py",
+    "omc_version.py",
+    "omc_visual_check.py",
+    "omc_wip_notice.py",
+    "omc_work_class_lock.py",
+    "omc_workflow_preflight.py",
+    "omc_workflow_validation.py",
+    "omc_workspace_entry.py",
+})
+PROFILE_FLAGS = ("research_tasks", "autopilot", "workflow")
+
+
+def script_names(*, research_tasks=False, autopilot=False, workflow=False):
+    names = set(BASE_SCRIPTS)
+    if research_tasks or autopilot:
+        names.update(AUTOMATION_SCRIPTS)
+    if research_tasks:
+        names.update(RESEARCH_TASK_SCRIPTS)
+    if workflow or autopilot:
+        names.add("auto_prompt.py")
+    return names
+
+
+def receipt_options(receipt):
+    """Use explicit selections or positive managed evidence from older receipts."""
+    flags = receipt.get("script_profile", {})
+    entries = receipt.get("entries", {})
+    if not isinstance(entries, dict) or not isinstance(flags, dict) or set(flags) - set(PROFILE_FLAGS):
+        raise ValueError("invalid install profile")
+    owned = {name for name, entry in entries.items() if isinstance(entry, dict)
+             and entry.get("policy") == "managed_exact" and entry.get("status") == "updated"}
+    research = any("scripts/" + n in owned for n in RESEARCH_TASK_SCRIPTS)
+    inferred = dict(research_tasks=research,
+                    workflow="scripts/auto_prompt.py" in owned,
+                    autopilot=".agents/skills/omc-autopilot/SKILL.md" in owned or
+                    (not research and "scripts/omc_autopilot.py" in owned))
+    for key in PROFILE_FLAGS:
+        if key in flags and type(flags[key]) is not bool:
+            raise ValueError("invalid install profile flag")
+        inferred[key] = flags.get(key, inferred[key])
+    return inferred
+
+
+def installed_options(target):
+    path = target / ".omc/install-receipt.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("invalid install receipt")
+        return receipt_options(data)
+    except (OSError, ValueError) as exc:
+        raise ValueError("manifest_policy_error:invalid-install-receipt") from exc
+
+
 def is_deployed_script_name(
     name: str, *, research_tasks: bool = False, autopilot: bool = False, workflow: bool = False
 ) -> bool:
-    if name == "auto_prompt.py":
-        return workflow or autopilot
-    if name in AUTOMATION_SCRIPTS:
-        return autopilot or research_tasks
-    if name in NON_DEFAULT_SCRIPTS:
-        return research_tasks and name in RESEARCH_TASK_SCRIPTS
-    return name.startswith("omc_") or name in DEPLOYED_SCRIPT_EXTRAS
+    return name in script_names(research_tasks=research_tasks, autopilot=autopilot, workflow=workflow)
 
 
 def _raise_scan_error(error: OSError) -> None:
@@ -218,8 +323,193 @@ def _iter_installable_source_files(source_kit: Path) -> Iterator[Path]:
 
 
 def source_sha256(source_kit: Path) -> str:
+    return profile_sha256(source_kit, None)
+
+
+def profile_sha256(source_kit: Path, names) -> str:
     digest = hashlib.sha256()
     for path in sorted(_iter_installable_source_files(source_kit)):
+        if names is not None and path.parent == source_kit / "scripts" and path.name not in names:
+            continue
         digest.update(str(path.relative_to(source_kit)).encode("utf-8"))
         digest.update(_sha256_file(path).encode("ascii"))
     return digest.hexdigest()
+
+
+def check_script_inventory(root: Path) -> None:
+    actual = {p.name for p in (root / "scripts").glob("omc_*.py")}
+    unknown = actual - BASE_SCRIPTS - NON_DEFAULT_SCRIPTS
+    required = script_names(research_tasks=True, workflow=True)
+    missing = {n for n in required if not (root / "scripts" / n).is_file()}
+    if unknown or missing or BASE_SCRIPTS & NON_DEFAULT_SCRIPTS:
+        raise ValueError(f"Script inventory mismatch: unknown={sorted(unknown)}, missing={sorted(missing)}")
+
+
+
+    import ast
+    import re
+    skill = root / "templates/.agents/skills/omc-autopilot/SKILL.md"
+    commands = skill.read_text(encoding="utf-8")
+    guard = "scripts/omc_source_hash.py --check-autopilot"
+    launch = "nohup python3 scripts/omc_autopilot.py pipeline"
+    if guard not in commands or launch not in commands or commands.index(guard) > commands.index(launch):
+        raise ValueError("Autopilot skill must check selection before launch")
+    skill_scripts = set(re.findall(r"scripts/([a-z_0-9]+[.]py)", commands))
+    if not skill_scripts <= script_names(autopilot=True):
+        raise ValueError(f"Missing skill scripts: {skill_scripts - script_names(autopilot=True)}")
+    local = {p.stem for p in (root / "scripts").glob("*.py")}
+    dependencies = {}
+    for name in required:
+        tree = ast.parse((root / "scripts" / name).read_text(encoding="utf-8"))
+        modules = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules.add(node.module)
+        dependencies[name] = {m + ".py" for m in modules if m in local or m.startswith("omc_")}
+    if RESEARCH_TASK_SCRIPTS & AUTOMATION_SCRIPTS or BASE_SCRIPTS & {"auto_prompt.py"}:
+        raise ValueError("Overlapping installation profiles")
+    if not {"omc_autopilot.py", "omc_orchestrator.py"} <= AUTOMATION_SCRIPTS:
+        raise ValueError("Missing automation dispatch dependency")
+    for flags in range(8):
+        names = script_names(**{k: bool(flags & (1 << i)) for i, k in enumerate(PROFILE_FLAGS)})
+        expected = set(BASE_SCRIPTS)
+        if flags & 1:
+            expected.update(RESEARCH_TASK_SCRIPTS)
+        if flags & 3:
+            expected.update(AUTOMATION_SCRIPTS)
+        if flags & 6:
+            expected.add("auto_prompt.py")
+        if names != expected or not SHELL_RUNTIME <= BASE_SCRIPTS:
+            raise ValueError(f"Invalid installation profile {flags}: {names ^ expected}")
+        for name in names:
+            missing = (dependencies[name] | runtime_scripts(name, dict(autopilot=bool(flags & 2)))) - names
+            if missing:
+                raise ValueError(f"{name} missing dependencies: {sorted(missing)}")
+
+
+WORKFLOW_RUNTIME = {"omc.py", "omc_cost.py", "omc_exec.py", "omc_chat.py", "compose_prompt.py"}
+
+
+SHELL_RUNTIME = WORKFLOW_RUNTIME | {"omc_peer_review.py", "omc_review_snapshot.py", "omc_source_hash.py"}
+
+
+_EXEC_RUNTIME = {"omc_exec.py", "omc_cost.py", "omc_utils.py"}
+_SHADOW_RUNTIME = _EXEC_RUNTIME | {"omc_executor_shadow.py", "omc_scope.py"}
+_RESEARCH_RUNTIME = {
+    "omc_sequence.py": _SHADOW_RUNTIME,
+    "omc_n_child_scheduler.py": _SHADOW_RUNTIME,
+    "omc_n_child_acceptance.py": _SHADOW_RUNTIME | {"omc_n_child_scheduler.py"},
+    "omc_skill_benchmark.py": {"omc_decision_input.py"},
+}
+
+
+def runtime_scripts(name, options):
+    """Resolve by entry point. Research shares automation without requiring Workflow."""
+    needed = {name}
+    if name in AUTOMATION_SCRIPTS:
+        needed.update(AUTOMATION_SCRIPTS, _EXEC_RUNTIME,
+                      {"omc_decision_input.py", "omc_output_contract.py"})
+        if options.get("autopilot"):
+            needed.add("auto_prompt.py")
+    if "auto_prompt.py" in needed:
+        needed.update(WORKFLOW_RUNTIME, {"omc_utils.py", "omc_state.py", "omc_workspace_entry.py"})
+    needed.update(_RESEARCH_RUNTIME.get(name, ()))
+    return needed
+
+
+def valid_script_entry(receipt, name, entry):
+    from omc_setup_gitignore import classify_receipt_entry_ownership
+
+    if not isinstance(entry, dict):
+        return False
+    if not isinstance(entry.get("ownership", ""), str):
+        return False
+    owner = classify_receipt_entry_ownership(receipt, "scripts/" + name, entry)
+    if entry.get("policy") == "preserve":
+        return name in BASE_SCRIPTS and entry.get("status") == "preserved" and owner == "preserved"
+    return (entry.get("policy") == "managed_exact" and entry.get("status") == "updated"
+            and owner == "exclusive_managed")
+
+
+def _runtime_conflicts(root, receipt, names):
+    folder = root / "scripts"
+    entries = receipt["entries"] if receipt is not None else {}
+    problems = []
+    for name in sorted(names):
+        rel = "scripts/" + name
+        path = folder / name
+        if folder.is_symlink() or path.is_symlink() or not path.is_file():
+            problems.append(rel)
+            continue
+        if receipt is None:
+            continue
+        if not valid_script_entry(receipt, name, entries.get(rel)):
+            problems.append(rel)
+    return problems
+
+
+def optional_conflicts(root: Path, receipt: dict) -> list[str]:
+    options = receipt_options(receipt)
+    selected = script_names(**options) - BASE_SCRIPTS
+    required = set().union(*(runtime_scripts(name, options) for name in selected))
+    if required and receipt.get("target") not in (None, str(root.resolve())):
+        return [".omc/install-receipt.json"]
+    return _runtime_conflicts(root, receipt, required)
+
+
+def conflict_guidance(receipt, conflicts):
+    options = receipt_options(receipt)
+    affected = []
+    for key, label, names in (
+        ("workflow", "Workflow", {"auto_prompt.py"}),
+        ("autopilot", "Autopilot", AUTOMATION_SCRIPTS),
+        ("research_tasks", "Research", RESEARCH_TASK_SCRIPTS | AUTOMATION_SCRIPTS),
+    ):
+        if not options[key] and not (key == "workflow" and options["autopilot"]):
+            continue
+        if ".omc/install-receipt.json" in conflicts or any("scripts/" + dep in conflicts for name in names for dep in runtime_scripts(name, options)):
+            affected.append(label)
+    return (f"local_conflict [{', '.join(affected)}] {', '.join(conflicts)} — "
+            "기존 파일을 백업하고 Kit 원본과 비교하세요. 보존 파일은 강제 설치로 인수하지 않습니다. "
+            "별도 깨끗한 대상에 같은 옵션으로 설치한 뒤 사용자 변경을 수동 이관하세요.")
+
+
+def script_enabled(root: Path, name: str, *, dependencies=()) -> bool:
+    path = root / ".omc/install-receipt.json"
+    try:
+        if not path.exists() and not path.is_symlink():
+            if not (root / "templates/run").is_file() or not (root / "scripts/install.py").is_file():
+                return False
+            receipt, options = None, {}
+        else:
+            if path.is_symlink():
+                return False
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(receipt, dict) or receipt.get("target") not in (None, str(root.resolve())):
+                return False
+            options = receipt_options(receipt)
+            if name not in script_names(**options):
+                return False
+        return not _runtime_conflicts(root, receipt, runtime_scripts(name, options).union(dependencies))
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        return False
+
+
+def automation_available(root: Path) -> bool:
+    return script_enabled(root, "omc_autopilot.py")
+
+
+def workflow_available(root: Path) -> bool:
+    return script_enabled(root, "auto_prompt.py")
+
+
+if __name__ == "__main__":
+    import sys
+    root = Path(__file__).resolve().parents[1]
+    if sys.argv[1:] == ["--check-autopilot"]:
+        sys.exit(0 if automation_available(root) else 2)
+    if sys.argv[1:] == ["--check-workflow"]:
+        sys.exit(0 if workflow_available(root) else 2)
+    check_script_inventory(root)

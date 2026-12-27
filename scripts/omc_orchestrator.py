@@ -1476,6 +1476,10 @@ def run_simple_autopilot(plan: dict[str, object], *, target: str | Path) -> int:
         raise ValueError("simple autopilot task could not be built")
     target_path = Path(target).resolve()
     autopilot = Path(__file__).with_name("omc_autopilot.py")
+    from omc_source_hash import automation_available
+    if not automation_available(Path(__file__).resolve().parents[1]):
+        print("Autopilot requires --with-omc-autopilot or --with-research-tasks.", file=sys.stderr)
+        return 2
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8") as handle:
         json.dump(task, handle, ensure_ascii=False, indent=2)
         handle.flush()

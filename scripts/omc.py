@@ -23,6 +23,17 @@ def _kit_root() -> Path:
     return base
 
 
+def _run_optional_script(script: Path, argv: list[str]) -> int:
+    from omc_source_hash import AUTOMATION_SCRIPTS, script_enabled
+    if not script_enabled(script.parent.parent, script.name):
+        option = "--with-research-tasks"
+        if script.name in AUTOMATION_SCRIPTS:
+            option += " 또는 --with-omc-autopilot"
+        print(f"선택 기능에는 {option} 설치가 필요합니다.", file=sys.stderr)
+        return 2
+    return _run_script(script, argv)
+
+
 def _run_script(script: Path, argv: list[str]) -> int:
     if not script.exists():
         if script.name in {"omc_sequence.py", "omc_n_child_scheduler.py", "omc_n_child_acceptance.py"}:
@@ -30,6 +41,9 @@ def _run_script(script: Path, argv: list[str]) -> int:
             return 2
         if script.name.startswith("omc_product_value_"):
             print("제품 가치 실험은 원본 omc_kit에서 실행하세요.", file=sys.stderr)
+            return 2
+        if script.name == "omc_peer_review.py":
+            print("Peer review requires --with-omc-workflow.", file=sys.stderr)
             return 2
         raise FileNotFoundError(script)
     sys.argv = [str(script), *argv]
@@ -954,12 +968,15 @@ def main() -> int:
         return _run_script(observation_script, report_args)
 
     if args.command == "peer-review":
+        from omc_source_hash import workflow_available
+        if not workflow_available(kit):
+            ap.error("Peer review requires --with-omc-workflow.")
         peer_review_script = kit / "scripts" / "omc_peer_review.py"
         return _run_script(peer_review_script, ["--target", str(args.target), *(["--async-mode"] if getattr(args, "async_mode", False) else [])])
 
     if args.command == "execute-sequence":
         sequence_script = kit / "scripts" / "omc_sequence.py"
-        return _run_script(
+        return _run_optional_script(
             sequence_script,
             [
                 "--request-file",
@@ -971,7 +988,7 @@ def main() -> int:
 
     if args.command == "execute-n-child":
         scheduler_script = kit / "scripts" / "omc_n_child_scheduler.py"
-        return _run_script(
+        return _run_optional_script(
             scheduler_script,
             [
                 "--grant-file",
@@ -1006,7 +1023,7 @@ def main() -> int:
             value = getattr(args, option)
             if value is not None:
                 forwarded.extend([f"--{option.replace('_', '-')}", str(value.resolve())])
-        return _run_script(
+        return _run_optional_script(
             acceptance_script,
             forwarded,
         )
@@ -1419,7 +1436,7 @@ def main() -> int:
             ap_args.append("--dry-run")
         if hasattr(args, "target"):
             ap_args += ["--target", str(args.target.resolve())]
-        return _run_script(autopilot_script, ap_args)
+        return _run_optional_script(autopilot_script, ap_args)
 
     if args.command == "orchestrate":
         orchestrator_script = kit / "scripts" / "omc_orchestrator.py"
@@ -1430,13 +1447,14 @@ def main() -> int:
             ap_args.append("--dry-run")
         if args.execute_simple:
             ap_args.append("--execute-simple")
-        return _run_script(orchestrator_script, ap_args)
+        return _run_optional_script(orchestrator_script, ap_args)
 
     if request is None:
         raise SystemExit("Provide request text as a positional argument or via --request-file")
 
     auto_prompt = kit / "scripts" / "auto_prompt.py"
-    if not auto_prompt.is_file():
+    from omc_source_hash import workflow_available
+    if not workflow_available(kit):
         ap.error("프롬프트 생성에는 원본 omc_kit에서 --with-omc-workflow 옵션으로 설치가 필요합니다.")
     mode = "auto" if args.command == "prompt" else args.command
     return _run_script(auto_prompt, _auto_prompt_args(args, mode=mode))

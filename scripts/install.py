@@ -26,10 +26,18 @@ from omc_source_hash import (
     DEPLOYED_PROMPTS,
     DEPLOYED_SCRIPT_EXTRAS as _SCRIPTS_EXTRA,
     NON_DEFAULT_SCRIPTS,
+    BASE_SCRIPTS,
+    optional_conflicts,
+    conflict_guidance,
+    valid_script_entry,
     OMC_WORKFLOW_SKILLS,
     OPTIONAL_CODEX_SKILLS,
     SOURCE_ONLY_DOCUMENTS,
     is_deployed_script_name,
+    installed_options,
+    profile_sha256,
+    receipt_options,
+    script_names,
     source_sha256 as _source_sha256,
 )
 from omc_setup_gitignore import (
@@ -62,10 +70,6 @@ AGENTS_ETHOS_MARKER = "## Engineering Ethos"
 AGENTS_LEGACY_END_MARKER = '> "PROCEED 판정입니다. 바로 플랜을 작성하겠습니다. [plan 내용 시작]..."'
 INSTALL_SOURCE_METADATA = Path(".omc") / "install-source.json"
 INSTALL_RECEIPT = Path(".omc") / "install-receipt.json"
-_RECEIPT_REFRESHED_GUIDES = {
-    "docs/omc_quickstart.md",
-    "docs/next_project_pack.md",
-}
 # Exact deployed bytes at 1ed62f35. Older installers marked these guides as
 # preserved on reinstall, even when the project never edited them.
 _LEGACY_SHIP_GUIDE_HASHES = {
@@ -287,6 +291,13 @@ def _build_install_manifest(
                 and entry.get("status") == "preserved"
                 and entry.get("target_sha256") == legacy_hash
             )
+            if (preserved and rel_path.parent == Path("scripts")
+                    and rel_path.name in script_names(research_tasks=True, workflow=True)
+                    and not legacy_refresh):
+                manifest[rel] = dict(entry, previously_managed=True,
+                                     previous_target_sha256=entry.get("target_sha256", ""),
+                                     registered_current_install=True)
+                continue
             if (
                 not isinstance(entry, dict)
                 or (entry.get("policy") not in {
@@ -347,6 +358,7 @@ def _write_install_receipt(
     *,
     source_identity: SourceIdentity,
     entries: dict[str, dict[str, str]],
+    script_options=None, profile_digest=None,
 ) -> dict[str, object]:
     now = datetime.now(timezone.utc).isoformat()
     installed_at = now
@@ -372,6 +384,9 @@ def _write_install_receipt(
         "updated_at": now,
         "entries": entries,
     }
+    if script_options is not None:
+        receipt["script_profile"] = script_options
+        receipt["profile_sha256"] = profile_digest
     update_managed_gitignore(
         target, receipt, sync_migration_receipt=True, preserve_existing=reinstall,
     )
@@ -413,37 +428,61 @@ def _classify_auto_update(
         result["conflicts"] = [".omc/install-receipt.json"]
         return result
 
-    conflicts: list[str] = []
-    entries = receipt.get("entries", {})
-    if isinstance(entries, dict):
-        for rel, entry in entries.items():
-            if not isinstance(entry, dict) or entry.get("policy") not in {
-                "managed_exact",
-                "managed_generated",
-            }:
-                continue
-            target_file = target / str(rel)
-            current_hash = _sha256_file(target_file) if target_file.is_file() else ""
-            if current_hash != str(entry.get("target_sha256", "")):
-                conflicts.append(str(rel))
-
-    if isinstance(entries, dict):
-        manifest = _build_install_manifest(source_kit, target)
-        for rel, entry in manifest.items():
-            if rel in entries or entry.get("policy") != "managed_exact":
-                continue
-            if (target / rel).is_file():
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("entries"), dict):
+        result.update(status="local_conflict", conflicts=[".omc/install-receipt.json"])
+        return result
+    try:
+        options = receipt_options(receipt)
+    except ValueError:
+        result.update(status="local_conflict", conflicts=[".omc/install-receipt.json"])
+        return result
+    if receipt.get("target") not in (None, str(target.resolve())):
+        result.update(status="local_conflict", conflicts=[".omc/install-receipt.json"])
+        return result
+    entries = receipt["entries"]
+    conflicts = optional_conflicts(target, receipt)
+    required = script_names(**options)
+    for rel, entry in entries.items():
+        if not isinstance(entry, dict) or Path(rel).is_absolute() or ".." in Path(rel).parts:
+            conflicts.append(str(rel))
+            continue
+        path = target / rel
+        if rel == "scripts/" + path.name and path.name in required and not valid_script_entry(receipt, path.name, entry):
+            conflicts.append(rel)
+            continue
+        if entry.get("policy") == "preserve":
+            if rel.startswith("scripts/") and path.name in required and not path.is_file():
                 conflicts.append(rel)
+            continue
+        if entry.get("policy") not in {"managed_exact", "managed_generated"}:
+            continue
+        if path.is_symlink() or not path.is_file() or _sha256_file(path) != entry.get("target_sha256"):
+            conflicts.append(rel)
+
+    manifest = _build_install_manifest(source_kit, target, **options)
+    for src in (source_kit / "scripts").glob("omc_*.py"):
+        if src.name not in NON_DEFAULT_SCRIPTS and not is_deployed_script_name(src.name):
+            conflicts.append("scripts/" + src.name)
+    for rel, entry in manifest.items():
+        if rel not in entries and entry.get("policy") == "managed_exact" and (target / rel).is_file():
+            conflicts.append(rel)
 
     if conflicts:
         result["status"] = "local_conflict"
-        result["conflicts"] = conflicts
+        result["conflicts"] = sorted(set(conflicts))
     elif (
         receipt.get("schema_version") in {2, 3}
         and receipt.get("omc_version") == identity.version
-        and receipt.get("source_sha256") == identity.sha256
+        and (receipt.get("source_sha256") == identity.sha256
+             or receipt.get("profile_sha256") == profile_sha256(source_kit, required))
     ):
-        result["status"] = "up_to_date"
+        absent = sorted("scripts/" + name for name in required
+                        if "scripts/" + name not in entries
+                        and ("scripts/" + name in manifest or "script_profile" in receipt))
+        if absent:
+            result.update(status="local_conflict", conflicts=absent)
+        else:
+            result["status"] = "up_to_date"
     else:
         result["status"] = "update_available"
     return result
@@ -695,18 +734,45 @@ def _copy_receipt_verified_guide(
         manifest.pop(rel, None)
 
 
+# Exact OMC automation launchers shipped at 79be6775, before selection checks.
+# Only an explicit selection may migrate these unregistered copies.
+_AUTOMATION_PRE_GUARD = {
+    "omc_autopilot.py": "d826ce3e5d52156ec5a2035f25fb1f7e986f7a4b8477794ac59bb74db5dbd270",
+    "omc_orchestrator.py": "7f062b291953d59774b6057ed6bd4244cbaaaf3d5c8eb2fa79fb61665e43d835",
+}
+
+
+def _prepare_optional_selection(target, manifest, requested):
+    receipt = target / INSTALL_RECEIPT
+    recorded = json.loads(receipt.read_text(encoding="utf-8"))["entries"] if receipt.is_file() else {}
+    for name in requested - BASE_SCRIPTS:
+        rel = "scripts/" + name
+        dst = target / rel
+        if rel in recorded or dst.parent.is_symlink() or dst.is_symlink() or not dst.is_file():
+            continue
+        entry = manifest[rel]
+        digest = entry["target_sha256"]
+        if digest and digest in (entry["source_sha256"], _AUTOMATION_PRE_GUARD.get(name)):
+            # Refresh rechecks the digest and link count before adopting or replacing.
+            entry.update(legacy_refresh=True, previous_target_sha256=digest)
+
+
 def _copy_deployed_script(
     src: Path, dst: Path, manifest: dict[str, dict[str, str]], *, force: bool
 ) -> None:
     """Refresh an existing script only when the receipt proves ownership and content."""
-    if force and dst.name != "auto_prompt.py":
-        _copy(src, dst, force=True)
-        return
-
     rel = f"scripts/{dst.name}"
     entry = manifest[rel]
+    if entry.get("policy") == "preserve" and not entry.get("legacy_refresh"):
+        return
     if dst.parent.is_symlink() or dst.is_symlink() or (dst.exists() and not dst.is_file()):
         entry.update(policy="preserve", source_sha256="", registered_current_install=True)
+        return
+    if dst.exists() and dst.name in NON_DEFAULT_SCRIPTS:
+        _refresh_receipt_verified_file(src, dst, rel, entry)
+        return
+    if force and dst.name != "auto_prompt.py" and not entry.get("legacy_refresh"):
+        _copy(src, dst, force=True)
         return
     if not dst.exists():
         _copy(src, dst, force=False)
@@ -882,13 +948,7 @@ def _merge_agents_template(dst: Path, omc_block: str) -> None:
 def _deployed_script_names(
     kit_root: Path, *, research_tasks: bool = False, autopilot: bool = False, workflow: bool = False
 ) -> set[str]:
-    scripts_src = kit_root / "scripts"
-    names: set[str] = set()
-    if scripts_src.exists():
-        for src in sorted(scripts_src.glob("*.py")):
-            if is_deployed_script_name(src.name, research_tasks=research_tasks, autopilot=autopilot, workflow=workflow):
-                names.add(src.name)
-    return names
+    return script_names(research_tasks=research_tasks, autopilot=autopilot, workflow=workflow)
 
 
 def _ensure_executable(path: Path) -> None:
@@ -1175,7 +1235,8 @@ def _main() -> int:
             if update.get("conflicts"):
                 print("[auto-update] 충돌 파일: " + ", ".join(update["conflicts"]))
             return _auto_update_exit_code(str(update["status"]))
-        force = True
+        # A background refresh cannot authorize overwriting project-owned files.
+        force = False
     validate_active_migration(tgt)
     reinstall = (tgt / INSTALL_RECEIPT).is_file()
     deleted_host_docs = git_deleted_host_docs(tgt) if reinstall and not force else set()
@@ -1183,18 +1244,38 @@ def _main() -> int:
     global _INSTALL_POLICY_ROOT, _INSTALL_POLICY_MANIFEST
     manifest_started = time.perf_counter()
     migrate_tasks = force and migrate_shared_tasks
-    research_tasks = args.with_research_tasks or migrate_tasks
+    previous = installed_options(tgt)
+    research_tasks = args.with_research_tasks or migrate_tasks or previous.get("research_tasks", False)
     selected_skills = {
         name for name in OPTIONAL_CODEX_SKILLS - OMC_WORKFLOW_SKILLS
         if getattr(args, f"with_{name.replace('-', '_')}")
     }
+    if previous.get("autopilot"):
+        selected_skills.add("omc-autopilot")
     if args.with_pr_create:
         selected_skills.add("omc-ship")
-    workflow = args.with_omc_workflow or bool(selected_skills & {"omc-autopilot", "omc-ship"})
+    workflow = args.with_omc_workflow or previous.get("workflow", False) or bool(selected_skills & {"omc-autopilot", "omc-ship"})
     if workflow:
         selected_skills.update(OMC_WORKFLOW_SKILLS)
-    script_options = dict(research_tasks=research_tasks, autopilot=args.with_omc_autopilot, workflow=workflow)
+    script_options = dict(research_tasks=research_tasks, autopilot="omc-autopilot" in selected_skills, workflow=workflow)
+    expected = set(_deployed_script_names(source_kit, **script_options))
+    missing = {n for n in expected if not (source_kit / "scripts" / n).is_file()
+               or (source_kit / "scripts" / n).is_symlink()}
+    if missing:
+        raise ValueError(f"manifest_policy_error:incomplete source profile: {sorted(missing)}")
     install_manifest = _build_install_manifest(source_kit, tgt, **script_options)
+    if not auto_update:
+        requested = script_names(
+            research_tasks=args.with_research_tasks or migrate_tasks,
+            autopilot=args.with_omc_autopilot,
+            workflow=args.with_omc_workflow or args.with_omc_ship or args.with_pr_create,
+        )
+        _prepare_optional_selection(tgt, install_manifest, requested)
+    unavailable = [n for n in sorted(expected)
+                   if install_manifest["scripts/" + n]["policy"] == "preserve"
+                   and not (tgt / "scripts" / n).is_file()]
+    if unavailable:
+        raise ValueError(f"manifest_policy_error:missing preserved scripts: {unavailable}")
     manifest_finished = time.perf_counter()
     _INSTALL_POLICY_ROOT = tgt
     _INSTALL_POLICY_MANIFEST = install_manifest
@@ -1204,10 +1285,10 @@ def _main() -> int:
         return 1
 
     for name in sorted(DEPLOYED_PROMPTS):
-        _copy(source_kit / "prompts" / name, tgt / "prompts" / name, force=force)
+        _copy_receipt_verified_guide(source_kit / "prompts" / name, tgt, "prompts/" + name, install_manifest)
 
     # Use the same optional script selection for copying and receipt generation.
-    for name in sorted(_deployed_script_names(source_kit, **script_options)):
+    for name in sorted(expected):
         _copy_deployed_script(
             source_kit / "scripts" / name, tgt / "scripts" / name, install_manifest, force=force
         )
@@ -1215,10 +1296,7 @@ def _main() -> int:
     for name in sorted(DEPLOYED_DOCUMENTS):
         relative = f"docs/{name}"
         src = source_kit / relative
-        if relative in _RECEIPT_REFRESHED_GUIDES or relative in _LEGACY_SHIP_GUIDE_HASHES:
-            _copy_receipt_verified_guide(src, tgt, relative, install_manifest)
-        else:
-            _copy(src, tgt / relative, force=force)
+        _copy_receipt_verified_guide(src, tgt, relative, install_manifest)
 
     _write_install_source_metadata(
         tgt,
@@ -1231,17 +1309,10 @@ def _main() -> int:
         dst = tgt / "run"
         if dst.is_symlink() or (dst.exists() and not dst.is_file()):
             install_manifest.pop("run", None)
-        elif force or not dst.exists():
-            _copy(run_template, dst, force=force)
-            _ensure_executable(dst)
         else:
-            entry = install_manifest.get("run", {})
-            if entry.get("previous_target_sha256") in {
-                _LEGACY_SHIP_SCRIPT_HASHES.get("run"), _sha256_file(run_template),
-            }:
-                _refresh_receipt_verified_file(run_template, dst, "run", entry)
-            else:
-                _register_preserved_output(dst)
+            _copy_receipt_verified_guide(run_template, tgt, "run", install_manifest)
+            if install_manifest.get("run", {}).get("policy") == "managed_exact":
+                _ensure_executable(dst)
 
     # Bootstrap instructions for agentic tools.
     # 타겟에 파일이 이미 있으면 OMC 섹션만 추가, 없으면 전체 복사.
@@ -1379,7 +1450,7 @@ def _main() -> int:
             },
         }, indent=2) + "\n", force=False)
 
-    print(f"Installed OMC kit into: {tgt}")
+
 
     if ethos_created:
         _setup_ethos_section5(tgt)
@@ -1430,11 +1501,18 @@ def _main() -> int:
         )
         for rel, entry in receipt_manifest.items()
     }
-    _write_install_receipt(
+    saved_receipt = _write_install_receipt(
         tgt,
         source_identity=source_identity,
         entries=receipt_entries,
+        script_options=script_options,
+        profile_digest=profile_sha256(source_kit, expected),
     )
+    blocked = optional_conflicts(tgt, saved_receipt)
+    if blocked:
+        print("[install] " + conflict_guidance(saved_receipt, blocked))
+    else:
+        print(f"Installed OMC kit into: {tgt}")
     receipt_finished = time.perf_counter()
     summary = _install_summary(
         receipt_entries,
@@ -1454,6 +1532,7 @@ def _main() -> int:
         print("[install] Codex 훅 설정 확인 불가 (Codex 설정 → Hooks에서 확인)")
     else:
         print(f"[install] Codex WIP 알림: {hook_status['wip']}")
+    summary.update(base_install="completed", profile_status="local_conflict" if blocked else "ready", conflicts=blocked)
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
     _reset_install_policy_context()
 

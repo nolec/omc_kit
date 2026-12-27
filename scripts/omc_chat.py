@@ -175,7 +175,8 @@ def main() -> int:
     ap.add_argument("--no-confirm", action="store_true", help="Skip interactive role confirmation.")
     ap.add_argument("--top", type=int, default=None, help="Limit auto-selected role count for faster prompts.")
     args = ap.parse_args()
-    if not (_scripts_dir() / "auto_prompt.py").is_file():
+    from omc_source_hash import workflow_available
+    if not workflow_available(_scripts_dir().parent):
         ap.error("OMC 채팅에는 --with-omc-workflow 설치가 필요합니다.")
 
     project_root = omc_utils.project_root(args.target)

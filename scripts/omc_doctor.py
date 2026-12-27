@@ -148,45 +148,14 @@ def _installation_readiness(project_root: Path) -> dict[str, object]:
     return report
 
 
-_FALLBACK_DEPLOYED_SCRIPTS = {
-    "install.py",
-    "omc.py",
-    "compose_prompt.py",
-    "omc_chat.py",
-    "omc_exec.py",
-    "omc_guard.py",
-    "omc_state.py",
-    "omc_hooks.py",
-    "omc_role_suggest.py",
-    "omc_tdd_check.py",
-    "omc_pipeline_guard.py",
-    "omc_context.py",
-    "omc_lesson.py",
-    "omc_cost.py",
-    "omc_run.py",
-    "omc_domain.py",
-    "omc_utils.py",
-    "omc_peer_review.py",
-}
-
-
 def _load_deployed_script_names(root: Path) -> set[str]:
-    import importlib.util
-
-    install_path = root / "scripts" / "install.py"
-    if not install_path.exists():
-        return set(_FALLBACK_DEPLOYED_SCRIPTS)
+    from omc_source_hash import installed_options, script_names
     try:
-        spec = importlib.util.spec_from_file_location("omc_install_contract", install_path)
-        module = importlib.util.module_from_spec(spec)
-        assert spec is not None and spec.loader is not None
-        spec.loader.exec_module(module)
-        helper = getattr(module, "_deployed_script_names", None)
-        if helper is None:
-            return set(_FALLBACK_DEPLOYED_SCRIPTS)
-        return set(helper(root))
-    except Exception:
-        return set(_FALLBACK_DEPLOYED_SCRIPTS)
+        options = installed_options(root)
+    except (ValueError, OSError):
+        # The installation audit reports malformed receipts separately.
+        options = {}
+    return script_names(**options)
 
 
 def _build_checks(root: Path) -> list[Check]:
@@ -198,12 +167,24 @@ def _build_checks(root: Path) -> list[Check]:
     for s in scripts:
         p = root / "scripts" / s
         checks.append(Check(
-            f"scripts/{s}", p.exists(),
+            f"scripts/{s}", p.is_file() and not p.is_symlink(),
             fix_cmd=f"python3 scripts/install.py --target . --force",
         ))
 
     # ── .omc 상태 디렉토리 ──────────────────────────────────────────────────
     omc_dir = root / ".omc"
+    receipt_path = omc_dir / "install-receipt.json"
+    if receipt_path.is_file():
+        from omc_source_hash import conflict_guidance, optional_conflicts
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if not isinstance(receipt, dict):
+                raise ValueError
+            conflicts = optional_conflicts(root, receipt)
+            if conflicts:
+                checks.append(Check("Optional profile", False, detail=conflict_guidance(receipt, conflicts)))
+        except (OSError, TypeError, KeyError, ValueError):
+            checks.append(Check("Optional profile", False, detail="설치 영수증 확인 필요"))
     policy = omc_dir / "policy.json"
 
     def _fix_omc_init():
@@ -533,7 +514,7 @@ def main() -> int:
         print("\n OMC 설치 상태 이상 없음")
         return 0
 
-    return 1 if any(c.label.startswith("scripts/") for c in warnings) else 0
+    return 1 if any(c.label.startswith("scripts/") or c.label == "Optional profile" for c in warnings) else 0
 
 
 if __name__ == "__main__":

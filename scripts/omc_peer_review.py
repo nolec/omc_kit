@@ -78,6 +78,15 @@ def main() -> int:
     if bool(args.snapshot_path) != bool(args.snapshot_sha256):
         print("[!] Peer-review snapshot arguments are incomplete.", file=sys.stderr)
         return 2
+    # Reject an incomplete installation before freezing input or detaching.
+    missing = [p.name for p in (omc_script, exec_script, kit_dir / "scripts/auto_prompt.py",
+                                kit_dir / "scripts/omc_cost.py") if not p.is_file()]
+    from omc_source_hash import workflow_available
+    if not missing and not workflow_available(kit_dir):
+        missing.append("managed workflow profile")
+    if missing:
+        print(f"Peer review requires --with-omc-workflow. Missing: {', '.join(missing)}", file=sys.stderr)
+        return 2
     try:
         frozen = (
             {

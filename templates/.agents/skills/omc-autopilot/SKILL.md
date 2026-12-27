@@ -15,8 +15,7 @@ description: "지시문 하나로 plan→task→review→PR 파이프라인을 �
 ```bash
 git branch --show-current
 git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null
-git status --porcelain
-git log --oneline -3
+git status --porcelain && git log --oneline -3
 python3 scripts/omc.py state status --target .
 ```
 
@@ -48,10 +47,11 @@ AUTOPILOT 실행 전 확정:
 대안 옵션(실행 명령에 선택한 옵션만 추가): 검증만 `--dry-run` | dirty 승인 `--force --allow-dirty` | 실패 재개 `--resume`
 
 ```bash
+(python3 scripts/omc_source_hash.py --check-autopilot || exit 2
 nohup python3 scripts/omc_autopilot.py pipeline --instruction "[지시문]" --branch "[브랜치]" --mode [auto|lite|full] --auto > .omc/pipeline.log 2>&1 & pipeline_pid=$!
-python3 scripts/omc_autopilot.py pipeline-status --expect-pid "$pipeline_pid" --expect-branch "[브랜치]" --expect-instruction "[지시문]" --wait-start 10
+python3 scripts/omc_autopilot.py pipeline-status --expect-pid "$pipeline_pid" --expect-branch "[브랜치]" --expect-instruction "[지시문]" --wait-start 10)
 ```
-- 미승인: 실행 명령을 보여주고 사용자 선택 대기 | 승인: 선택한 옵션만 launch에 추가하고 위 두 줄을 같은 셸에서 한 번 실행. 호출 없이 완료로 보고하지 않음
+- 미승인: 실행 명령을 보여주고 사용자 선택 대기 | 승인: 선택한 옵션만 launch에 추가하고 위 명령 블록을 같은 셸에서 한 번 실행. 호출 없이 완료로 보고하지 않음
 
 ## Phase 3. 결과 확인
 

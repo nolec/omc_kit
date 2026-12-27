@@ -59,7 +59,9 @@ if [[ -n "${OMC_COST_SCRIPT}" ]]; then
   OMC_EXECUTOR="${EXECUTOR}" "${PYTHON_BIN}" "${OMC_COST_SCRIPT}" \
     --target "${ROOT}" record \
     --executor "${EXECUTOR}" \
-    --task "session_end:auto" >/dev/null 2>&1 || true
+    --task "session_end:auto" >/dev/null 2>&1 || printf '%s\n' 'cost=unmeasured reason=record_failed' >>.omc/agent-hook.log
+else
+  printf '%s\n' 'cost=unmeasured reason=module_missing' >>.omc/agent-hook.log
 fi
 
 exit 0

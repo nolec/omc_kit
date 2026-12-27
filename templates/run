@@ -9,6 +9,21 @@ if [ ! -x "$VENV_PYTHON" ]; then
 fi
 
 case "$COMMAND" in
+    omc|omc-chat)
+        for required in omc_chat omc_exec omc_cost; do
+            if [ ! -f "scripts/$required.py" ]; then
+                echo "Missing scripts/$required.py. Install --with-omc-workflow." >&2
+                exit 2
+            fi
+        done
+        if ! "$VENV_PYTHON" scripts/omc_source_hash.py --check-workflow; then
+            echo "OMC 요청 실행에는 --with-omc-workflow 설치가 필요합니다." >&2
+            exit 2
+        fi
+        ;;
+esac
+
+case "$COMMAND" in
     "omc")
         shift
         if [ ! -f scripts/auto_prompt.py ]; then
