@@ -84,3 +84,8 @@ docs/multi_assistant_quickstart.md
 
 # Legacy local replicas are quarantined; the repository root is the only SSOT.
 omc_kit/
+
+# Keep product-specific design notes and local test helpers out of releases.
+/docs/superpowers/plans/*project-memory*.md
+/docs/superpowers/specs/*project-memory*.md
+/scripts/skill_contract_checks.py

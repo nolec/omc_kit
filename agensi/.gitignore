@@ -1,0 +1,15 @@
+# Publish only the free Commit Guard sources and reviewed listing assets.
+/*
+!/.gitignore
+!/build_commit_guard.py
+!/commit-guard/
+/commit-guard/*
+!/commit-guard/SKILL.md
+!/listing/
+/listing/*
+!/listing/english.md
+!/listing/logo.png
+!/listing/demo.mp4
+!/listing/01-mismatch.png
+!/listing/02-match.png
+!/listing/03-unknown.png

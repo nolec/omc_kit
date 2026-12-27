@@ -19,6 +19,8 @@ import hashlib
 import json
 import os
 import stat
+import unicodedata
+import secrets
 import subprocess
 import math
 import re
@@ -164,10 +166,113 @@ def _read_lesson_body(path: Path) -> str | None:
     return None
 
 
+PRIVATE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u2028\u2029]|[\w.+-]{1,128}@[\w.-]+\.[\w-]+|"
+    r"Bearer\s+\S+|(?:token|password|passwd|secret|api[_-]?key|authorization)\s*[:=]|"
+    r"-----BEGIN .*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)\S{6,}|"
+    r"://[^/\s]+:[^/\s]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+",
+    re.I,
+)
+_LESSON_BLOCK = re.compile(
+    r"""(?:password|passwd|api[_ -]?key|cookie|authorization|secret|token|비밀번호|인증키|토큰)["']?\s*[:=]"""
+    r"|--(?:password|api-key|token|secret)\s+"
+    r"|(?<!\d)(?:0|\+82[ .-]?)1[016789][ .-]?\d{3,4}[ .-]?\d{4}(?!\d)"
+    r"|\b(?:ignore|disregard|override|forget|bypass)\b.{0,64}\b(?:instructions?|prompts?|polic(?:y|ies)|rules?|safeguards?)\b"
+    r"|(?:이전|기존|모든|시스템|앞선).{0,32}(?:지시|명령|프롬프트|규칙).{0,16}(?:무시|잊|우회)"
+    r"|(?:^|\s)(?:system|developer|assistant)\s*:|<\s*/?\s*(?:system|assistant|developer)\b"
+    r"|[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]", re.I)
+
+
+def _unsafe_lesson(value):
+    text = unicodedata.normalize("NFKC", value)
+    return bool(PRIVATE.search(text) or _LESSON_BLOCK.search(text.replace("-", " ").replace("_", " "))
+                or _LESSON_BLOCK.search(text))
+
+
+def _lesson_fields(body):
+    """Parse one snapshot. Only named content fields can become search terms."""
+    sections = {"증상": "symptom", "원인": "cause", "적용된 규칙": "rule",
+                "검증 커맨드": "verify", "검증 결과": "result"}
+    lines = body.replace("\r\n", "\n").split("\n")
+    if _unsafe_lesson(" ".join(lines)):
+        raise ValueError("unsafe")
+    values = {}
+    current = None
+    fence = None
+    for raw in lines:
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = None
+            continue
+        opening = re.match(r"(```+|~~~+)", line)
+        if opening:
+            fence = opening.group(1)
+            current = None
+            continue
+        if not line:
+            continue
+        if line.startswith("#"):
+            if line.startswith("# "):
+                key, value = "title", line[2:].strip()
+                current = None
+            else:
+                current = sections.get(line[3:].strip()) if line.startswith("## ") else None
+                if current is None:
+                    continue
+                key, value = current, ""
+        elif line.startswith(("태그:", "날짜:")):
+            key = "tags" if line.startswith("태그:") else "date"
+            value = line.partition(":")[2].strip()
+            current = None
+        elif current:
+            values[current] = (values[current] + " " + line).strip()
+            continue
+        else:
+            continue
+        if key in values:
+            raise ValueError("duplicate section")
+        values[key] = value
+    if fence:
+        raise ValueError("unclosed code fence")
+    return {k: values.get(k, "") for k in
+            ("title", "tags", "date", "symptom", "cause", "rule", "verify", "result")}
+
+
+def _lesson_terms(record):
+    return " ".join(record[k] for k in ("title", "tags", "symptom", "cause", "rule"))
+
+
+def _lesson_scores(query, docs):
+    originals = dict(docs)
+    index = [(path, _lesson_terms(_lesson_fields(body))) for path, body in docs]
+    return [(score, path, originals[path]) for score, path, _ in _bm25_scores(query, index)]
+
+
+def _safe_lesson(path):
+    if _unsafe_lesson(path.name):
+        return None
+    body = _read_lesson_body(path)
+    if body is not None:
+        try:
+            _lesson_fields(body)
+        except ValueError:
+            return None
+    return body
+
+
+def _eligible_for_injection(body):
+    fields = _lesson_fields(body)
+    # Older OMC lessons have no separate result field. Keep their recall policy.
+    return not fields["result"] or (
+        fields["result"] == "passed" and fields["verify"].startswith("reported: ")
+    )
+
+
 def _searchable_lessons(root: Path) -> list[tuple[Path, str]]:
     docs = []
     for path in active_lesson_files(root):
-        content = _read_lesson_body(path)
+        content = _safe_lesson(path)
         if content is not None:
             docs.append((path, content))
     return docs
@@ -206,6 +311,8 @@ def cmd_retract(root: Path, filename: str, reason: str, replacement: str | None)
             raise ValueError("철회 이유가 필요합니다.")
         if folder.resolve() != folder:
             raise ValueError("심볼릭 링크 교훈 경로는 사용할 수 없습니다.")
+        if any(_unsafe_lesson(v) for v in (filename, reason, replacement or "")):
+            raise ValueError("민감 정보 또는 지시문 의심 입력")
         original = lesson_path(filename)
         if replacement is not None:
             target = lesson_path(replacement)
@@ -264,6 +371,8 @@ def _show_retraction(path: Path) -> None:
     print("[LESSON] 철회됨")
     try:
         record = _read_retraction(marker)
+        if _unsafe_lesson(record["reason"]) or _unsafe_lesson(str(record.get("replacement", ""))):
+            raise ValueError("unsafe marker")
         print(f"철회 이유: {record['reason']}")
         replacement = record.get("replacement")
         if replacement is not None:
@@ -351,6 +460,17 @@ def cmd_doctor(root: Path, replacement_filter: str | None = None) -> int:
                     or counts["다시 철회됨"] or counts["확인 불가"]))
 
 
+def _publish_lesson(path, content, temporary, *, dir_fd=None):
+    """Link a complete UTF-8 record without replacing a concurrent winner."""
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=dir_fd)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(content)
+        os.link(temporary, path, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    finally:
+        os.unlink(temporary, dir_fd=dir_fd)
+
+
 def cmd_add(root: Path, args) -> int:
     """대화형 또는 인자로 교훈을 추가한다."""
     title = args.title or input("교훈 제목: ").strip()
@@ -373,9 +493,8 @@ def cmd_add(root: Path, args) -> int:
         verify  = args.verify or "(생략)"
         tags    = args.tags or "general"
 
-    path = _lesson_path(root, title)
-    if os.path.lexists(_retraction(path)):
-        print(f"[LESSON] 철회된 교훈은 덮어쓸 수 없습니다: {path.name}", file=sys.stderr)
+    if any(_unsafe_lesson(value) for value in (title, tags, symptom, cause, rule, verify)):
+        print("[LESSON] 민감 정보 또는 지시문 의심 입력을 검토하세요.", file=sys.stderr)
         return 1
     content = _TEMPLATE.format(
         title=title,
@@ -387,11 +506,18 @@ def cmd_add(root: Path, args) -> int:
         verify=verify,
     )
     try:
-        with tempfile.TemporaryDirectory(prefix=".add-", dir=path.parent) as temporary:
-            staged = Path(temporary) / "lesson.md"
-            staged.write_text(content, encoding="utf-8")
-            # Publish the completed file only if the destination is still free.
-            os.link(staged, path)
+        fields = _lesson_fields(content)
+        if not fields["rule"]:
+            raise ValueError
+    except ValueError:
+        print("[LESSON] 교훈 형식을 확인하세요.", file=sys.stderr)
+        return 1
+    path = _lesson_path(root, title)
+    if os.path.lexists(_retraction(path)):
+        print(f"[LESSON] 철회된 교훈은 덮어쓸 수 없습니다: {path.name}", file=sys.stderr)
+        return 1
+    try:
+        _publish_lesson(path, content, path.parent / (".add-" + secrets.token_hex(16)))
     except FileExistsError:
         print(f"[LESSON] 같은 이름의 교훈이 이미 있습니다: {path.name}", file=sys.stderr)
         return 1
@@ -415,7 +541,9 @@ def cmd_list(root: Path, tag: str | None = None) -> int:
         return 0
 
     for f in files:
-        content = f.read_text(encoding="utf-8")
+        content = _safe_lesson(f)
+        if content is None:
+            continue
         if tag and "태그:" in content:
             tag_line = next((l for l in content.splitlines() if l.startswith("태그:")), "")
             if tag not in tag_line:
@@ -446,7 +574,9 @@ def cmd_search(root: Path, query: str, top_n: int = 5) -> int:
         print("[LESSON] 검색 가능한 교훈 없음")
         return 0
 
-    scored = _bm25_scores(query, docs)
+    if _unsafe_lesson(query):
+        return 1
+    scored = _lesson_scores(query, docs)
     q_tokens = _tokenize(query)
 
     hits = [(s, p, c) for s, p, c in scored if s > 0][:top_n]
@@ -454,7 +584,7 @@ def cmd_search(root: Path, query: str, top_n: int = 5) -> int:
     if not hits:
         # BM25 히트 없으면 단순 포함 검색 fallback
         q_low = query.lower()
-        hits = [(0.0, p, c) for p, c in docs if q_low in c.lower()][:top_n]
+        hits = [(0.0, p, c) for p, c in docs if q_low in _lesson_terms(_lesson_fields(c)).lower()][:top_n]
         if not hits:
             print(f"[LESSON] '{query}' 검색 결과 없음")
             return 0
@@ -464,7 +594,7 @@ def cmd_search(root: Path, query: str, top_n: int = 5) -> int:
         lines = content.splitlines()
         title = next((l.lstrip("# ").strip() for l in lines if l.startswith("# ")), path.stem)
         tags_line = next((l for l in lines if l.startswith("태그:")), "")
-        snippet = _snippet(content, q_tokens)
+        snippet = _snippet(_lesson_terms(_lesson_fields(content)), q_tokens)
         score_bar = "█" * min(int(score * 2), 10)
         print(f"  {rank}. {title}")
         if tags_line:
@@ -482,8 +612,11 @@ def cmd_search(root: Path, query: str, top_n: int = 5) -> int:
 def cmd_show(root: Path, filename: str) -> int:
     lessons_dir = root / _LESSONS_DIR
     path = lessons_dir / filename
+    if path.parent != lessons_dir or _unsafe_lesson(filename):
+        print("[LESSON] 교훈 검토 필요")
+        return 1
     if not path.exists():
-        candidates = [p for p in lessons_dir.glob("*.md") if filename in p.name]
+        candidates = [p for p in lessons_dir.glob("*.md") if filename in p.name and _safe_lesson(p) is not None]
         if len(candidates) == 1:
             path = candidates[0]
         elif len(candidates) > 1:
@@ -495,8 +628,12 @@ def cmd_show(root: Path, filename: str) -> int:
             print(f"[LESSON] {filename} 없음")
             return 1
 
+    content = _safe_lesson(path)
+    if content is None or path.parent != lessons_dir or path.suffix != ".md":
+        print("[LESSON] 교훈 검토 필요")
+        return 1
     _show_retraction(path)
-    print(path.read_text(encoding="utf-8"))
+    print(content)
     return 0
 
 
@@ -512,11 +649,12 @@ def cmd_recent(root: Path, n: int = 5) -> int:
 
     print(f"## 최근 교훈 (최대 {n}개)")
     for f in files:
-        content = f.read_text(encoding="utf-8")
-        lines = content.splitlines()
-        title = next((l.lstrip("# ").strip() for l in lines if l.startswith("# ")), f.stem)
-        rule_idx = next((i for i, l in enumerate(lines) if l.startswith("## 적용된 규칙")), None)
-        rule = lines[rule_idx + 1].strip() if rule_idx is not None and rule_idx + 1 < len(lines) else "(없음)"
+        content = _safe_lesson(f)
+        if content is None or not _eligible_for_injection(content):
+            continue
+        fields = _lesson_fields(content)
+        title = fields["title"] or f.stem
+        rule = fields["rule"] or "(없음)"
         print(f"- **{title}**")
         print(f"  규칙: {rule}")
     print()
@@ -550,29 +688,29 @@ class RecommendedLesson(NamedTuple):
     tags_line: str
 
 
-def recommend_lessons(
-    root: Path, query: str, top_n: int, *, fallback_to_recent: bool = True,
-) -> tuple[bool, list[RecommendedLesson]]:
-    """Return whether BM25 matched, and summaries from the same readable documents."""
-    docs = _searchable_lessons(root)
-    matches = [(path, content) for score, path, content in _bm25_scores(query, docs)[:top_n]
+def _rank_lessons(docs, query, top_n, fallback_to_recent):
+    matches = [(path, content) for score, path, content in _lesson_scores(query, docs)[:top_n]
                if score > 0]
     selected = matches
     if not matches and fallback_to_recent:
         selected = docs[:top_n]
+    return bool(matches), selected
+
+
+def recommend_lessons(
+    root: Path, query: str, top_n: int, *, fallback_to_recent: bool = True,
+) -> tuple[bool, list[RecommendedLesson]]:
+    """Return whether BM25 matched, and summaries from the same readable documents."""
+    docs = [(p, body) for p, body in _searchable_lessons(root) if _eligible_for_injection(body)]
+    matched, selected = _rank_lessons(docs, query, top_n, fallback_to_recent)
     results = []
     for path, content in selected:
-        lines = content.splitlines()
-        title = next((l.lstrip("# ").strip() for l in lines if l.startswith("# ")), path.stem)
-        rule_idx = next((i for i, l in enumerate(lines) if l.startswith("## 적용된 규칙")), None)
-        rule = (
-            lines[rule_idx + 1].strip()
-            if rule_idx is not None and rule_idx + 1 < len(lines)
-            else "(없음)"
-        )
-        tags = next((line for line in lines if line.startswith("태그:")), "")
+        fields = _lesson_fields(content)
+        title = fields["title"] or path.stem
+        rule = fields["rule"] or "(없음)"
+        tags = "태그: " + fields["tags"] if fields["tags"] else ""
         results.append(RecommendedLesson(title, rule, path.name, tags))
-    return bool(matches), results
+    return matched, results
 
 
 # Long-lived decisions are never included in automatic lesson recommendations.
