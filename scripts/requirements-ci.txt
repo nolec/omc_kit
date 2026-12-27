@@ -1,0 +1,4 @@
+-r requirements-plan-benchmark.txt
+pytest==8.4.2
+jsonschema==4.25.1
+PyYAML==6.0.3
