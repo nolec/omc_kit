@@ -60,7 +60,14 @@ def call(root, script, *args, env=None, input=None, sample=('fixture-boot',1000.
 def expired(tmp_path, monkeypatch):
     monkeypatch.setattr(resume, 'clock', lambda: ('fixture-boot', 1000.0))
     root = tmp_path / 'repo'
-    subprocess.run(['git', 'clone', '--no-hardlinks', '--quiet', str(ROOT), str(root)], check=True)
+    # README is the tracked, out-of-scope index sentinel. The repair files must
+    # start untracked so staging app.py still changes the approval snapshot.
+    subprocess.run(['git', 'init', '-q', str(root)], check=True)
+    (root / 'README.md').write_text('fixture project\n')
+    (root / '.gitignore').write_text('.omc/\n__pycache__/\n.pytest_cache/\n')
+    subprocess.run(['git', 'add', '.gitignore', 'README.md'], cwd=root, check=True)
+    subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost',
+                    'commit', '-qm', 'base'], cwd=root, check=True)
     (root / 'app.py').write_text('value = 1\n')
     (root / 'test_app.py').write_text('from app import value\ndef test_value():\n    assert value == 2\n')
     omc_state.init_state(root)
@@ -1266,7 +1273,7 @@ def test_t1_lineage_shapes_fail_closed_on_both_guard_surfaces(lineage_expired,ph
 
 @pytest.fixture
 def lineage_expired(tmp_path,monkeypatch):
-    """Small consumer repo for the shape matrix; full kit coverage remains above."""
+    """Consumer repo with tracked repair files for the shape matrix."""
     monkeypatch.setattr(resume,'clock',lambda:('fixture-boot',1000.0))
     root=tmp_path/'consumer';root.mkdir()
     subprocess.run(['git','init','-q'],cwd=root,check=True)
