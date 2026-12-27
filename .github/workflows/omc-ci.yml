@@ -39,22 +39,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-
-      - name: Install isolated native validation tools
-        run: |
-          tools="$RUNNER_TEMP/omc-tools"
-          npm install --prefix "$tools" --no-audit --no-fund --no-save \
-            jest@29.7.0 ts-node@10.9.2 typescript@5.6.3 playwright@1.56.1 \
-            @openai/codex@0.57.0 @anthropic-ai/claude-code@2.0.31
-          "$tools/node_modules/.bin/playwright" install --with-deps chromium
-          echo "OMC_NATIVE_RED_NODE_MODULES=$tools/node_modules" >> "$GITHUB_ENV"
-          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install executor CLIs for discovery and dry runs
+        run: npm install -g @openai/codex@0.57.0 @anthropic-ai/claude-code@2.0.31
 
       # The evidence validator rejects the system temporary directory.
       - name: Run unit tests (shell-independent)
         run: |
           base=$(mktemp -d "$HOME/omc-ci.XXXXXXXX")
           python3 -m pytest scripts/ -q --basetemp "$base/tests" \
+            --ignore=scripts/test_omc_native_red_evidence.py \
+            --ignore=scripts/test_omc_native_command.py \
+            --ignore=scripts/test_omc_validation_command.py \
+            --ignore=scripts/test_omc_pipeline_history.py \
             --ignore=scripts/test_omc_termination_observer.py \
             --ignore=scripts/test_omc_prompt_inject.py \
             --ignore=scripts/test_omc_pipeline_check_exit.py \
@@ -94,6 +90,45 @@ jobs:
           fi
 
           python3 scripts/omc_tdd_check.py --base "$OMC_TDD_BASE"
+
+  native:
+    name: Native validation (Jest and Chromium)
+    # Playwright 1.56.1 supports Ubuntu 24.04 but not 26.04.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CI dependencies
+        run: python3 -m pip install -r scripts/requirements-ci.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install isolated native validation tools
+        run: |
+          tools="$RUNNER_TEMP/omc-tools"
+          npm install --prefix "$tools" --no-audit --no-fund --no-save \
+            jest@29.7.0 ts-node@10.9.2 typescript@5.6.3 playwright@1.56.1
+          "$tools/node_modules/.bin/playwright" install --with-deps chromium
+          echo "OMC_NATIVE_RED_NODE_MODULES=$tools/node_modules" >> "$GITHUB_ENV"
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Run native validation tests
+        run: |
+          python3 -m pytest -q \
+            scripts/test_omc_native_red_evidence.py \
+            scripts/test_omc_native_command.py \
+            scripts/test_omc_validation_command.py \
+            scripts/test_omc_pipeline_history.py
 
   test-shell:
     name: OMC Shell Hook Tests (macOS)
