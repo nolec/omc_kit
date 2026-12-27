@@ -1,5 +1,9 @@
 # OMC - Orchestrated Multi-agent Craft
 
+OMC는 Codex와 Superpowers로 일할 때 작업을 이어가고, 검증 근거를 남기고, 커밋 범위를 확인하는 도구입니다. 기본 설치는 WIP·교훈·QA 스킬과 공통 CLI를 제공합니다. 필요한 작업에서만 별도 워크플로를 선택합니다.
+
+[설치](#설치) · [작업 재개](docs/omc_quickstart.md) · [설치 감사와 품질 게이트](docs/operations.md) · [Kit 자체 검증 계약](docs/quality_gate_contract.md)
+
 ## 일반 사용 경로
 
 Codex에서 Superpowers로 계획·구현·검증을 진행하고, OMC 명령은 필요한 시점에 직접 실행합니다. 아래 예시는 [OMC를 설치한 프로젝트](#설치)의 루트에서 실행합니다.
@@ -167,7 +171,7 @@ python3 scripts/install.py --target /path/to/your-project
 
 기존 프로젝트에도 위 명령을 그대로 실행해 재설치합니다. 설치 영수증에 OMC 전용 관리 대상으로 기록되어 있고 현재 파일의 해시가 영수증과 일치하는 배포 스크립트는 `--force` 없이 갱신됩니다. 프로젝트에서 수정한 스크립트와 소유권을 확인할 수 없는 기존 스크립트는 보존합니다.
 
-기존 OMC 템플릿을 의도적으로 새로 적용할 때는 `--force`를 사용합니다.
+아래 목록 등록 기능을 사용할 경우 설치 명령은 `python3 scripts/omc.py setup --target /path/to/your-project`로 실행합니다.
 
 여러 저장소의 설치 목록을 사용자가 직접 관리하려면 한 번만 아래를 실행합니다. 이 registry는 기본 비활성이며, 이후 strict audit을 통과한 `omc.py setup` 대상만 사용자 로컬 상태에 기록합니다. Git에 쓰거나 자동 탐색·네트워크 전송을 하지 않습니다.
 
@@ -176,9 +180,7 @@ python3 scripts/omc.py installation-registry enable
 python3 scripts/omc.py installation-registry audit-legacy
 ```
 
-```bash
-python3 scripts/install.py --target /path/to/your-project --force
-```
+기존 템플릿을 의도적으로 다시 적용할 때만 변경 범위와 백업을 확인한 뒤 `--force`를 사용합니다.
 
 여러 저장소에 설치할 때는 OMC 킷을 별도로 보관하고 각 target에 반복 설치합니다. 설치 후 target 저장소의 프로젝트 규칙과 기존 `AGENTS.md` 내용은 확인하고, 무조건 덮어쓰지 마세요.
 
@@ -201,11 +203,8 @@ python3 scripts/omc_doctor.py
 
 3. 기존 프로젝트의 훅 설정은 보존합니다. 자동 Git 훅 설치를 요구하지 않으며, 위 진단 명령은 `--fix` 없이 실행합니다.
 
-4. 세션 상태를 초기화합니다.
-
-```bash
-# 자동 초기화하지 않습니다. 승인된 작업 공간에서만 명시적으로 진입합니다.
-```
+4. 설치 확인에는 세션 초기화가 필요 없습니다. 기존 작업을 확인하려면 설치 프로젝트에서 `python3 scripts/omc.py state status --target .`를 실행합니다.
+5. 프로젝트 게이트는 `python3 scripts/omc_quality_gate.py --target . status`로 확인합니다. `ready`는 실행 준비 상태입니다. 통과 여부는 [실행 결과와 필수 항목](docs/operations.md#품질-게이트)을 확인하세요.
 
 ## 사용 방법
 
@@ -363,6 +362,8 @@ python3 -m pytest \
   scripts/test_automatic_model_routing_roadmap.py -q
 ```
 
+아래 명령은 **Kit 원본**에서 실행합니다. 설치 프로젝트의 게이트와 범위가 다릅니다. 출하 후보는 [품질 계약](docs/quality_gate_contract.md)에 명시된 명령을 사용하세요.
+
 전체 스크립트 테스트:
 
 ```bash
@@ -389,7 +390,9 @@ python3 scripts/omc_tdd_check.py --staged
 
 ## 로드맵
 
-현재 우선순위는 다음 순서입니다.
+일반 작업 인계는 기존 WIP를 기본으로 유지합니다. 검증 위치나 판정을 요청받을 때만 참조를 추가합니다. [24회 파일럿과 최종 결정](docs/superpowers/specs/2026-12-26-step2-handoff-pilot.md)에 선택 기준과 한계를 기록했습니다.
+
+아래는 연구 재개 시 적용할 순서입니다. 일반 작업이나 설치에 필요한 절차는 [운영 가이드](docs/operations.md)를 따릅니다.
 
 1. calibration qualification과 four-authority synthetic rehearsal을 완료한 뒤 arm mapping을 서명하고, 공동 서명 study registration으로 T0·21일 창·선정/다양성 정책·네 authority를 동결
 2. 실제 자연 발생 implementation 작업을 chronological first eligible 순서로 case별 enrollment하고, 검증 직후 동일 조건 OMC/Baseline arm을 실행해 10쌍 수집
@@ -397,6 +400,8 @@ python3 scripts/omc_tdd_check.py --staged
 4. `CONTINUE`인 경우에만 사용자가 `PAUSED_NOT_CANCELLED` backlog 중 다음 lane 하나를 선택
 
 위 acceptance가 끝날 때까지 Product Value corpus, bounded N-child, Plan Batch B, native Review, Work Packet, Decision Policy를 실행하거나 새 schema·transport·benchmark fixture를 추가하지 않습니다. strict hard-token 인증도 사용자가 해당 lane을 별도로 재개한 경우에만 검토합니다.
+
+아래 릴리스의 설치 수와 테스트 수는 해당 시점의 기록입니다. 현재 설치 범위와 실행 결과는 로컬에서 다시 확인하세요.
 
 ## 0.7.2 릴리스 · 2026-11-12
 

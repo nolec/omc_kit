@@ -1,5 +1,7 @@
 # Automatic Model Routing Roadmap
 
+> 아래 비교 자료는 2026-11-17 기준입니다. 이후의 [WIP 인계 결정](superpowers/specs/2026-12-26-step2-handoff-pilot.md)과 [설치·검증 절차](operations.md)를 별도로 참고하세요.
+
 ## 현재 소스 상태 · 2026-11-17
 
 - 확인한 소스 기준: `6ab95657598dfbf1332b1c35334dbe098cdd304f` (2026-11-17 확인, VERSION `0.7.2`). 이 커밋은 확인 당시 기준이며 이후 HEAD를 뜻하지 않습니다.
