@@ -68,6 +68,10 @@ _OMC_EXEC_MODULE = None
 
 def _load_omc_exec_module():
     global _OMC_EXEC_MODULE
+    from omc_source_hash import script_enabled
+    if not script_enabled(Path(__file__).resolve().parents[1], "omc_skill_benchmark.py"):
+        print("Benchmark requires intact --with-research-tasks dependencies.", file=sys.stderr)
+        raise SystemExit(2)
     if _OMC_EXEC_MODULE is not None:
         return _OMC_EXEC_MODULE
 

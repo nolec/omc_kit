@@ -88,14 +88,15 @@ def main() -> int:
         for rel in [
             "run",
             "scripts/omc.py",
-            "scripts/omc_exec.py",
             "scripts/omc_domain.py",
             "scripts/omc_doctor.py",
-            "scripts/omc_chat.py",
             "docs/omc_quickstart.md",
         ]:
             _assert_exists(project_root / rel)
 
+        for name in ("omc_chat.py", "omc_exec.py", "omc_cost.py", "omc_peer_review.py"):
+            if (project_root / "scripts" / name).exists():
+                raise SystemExit(f"unexpected workflow module: {name}")
         for name in ("agent_behavior.md", "omc_n_child_acceptance.md", "verification_checklist.md"):
             _assert_exists(repo_root / "docs" / name)
             if (project_root / "docs" / name).exists():

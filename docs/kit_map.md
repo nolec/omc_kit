@@ -46,14 +46,14 @@ OMC 원본 체크아웃/
 | `omc_hooks.py` | 명시적 라이프사이클 처리 |
 | `omc_context.py` | 세션 컨텍스트 수집 (git + BM25 교훈) |
 | `omc_lesson.py` | 교훈 CRUD + BM25 검색 |
-| `omc_cost.py` | LLM 비용 추적 (토큰 파서) |
+| `omc_cost.py` | Workflow 또는 Research 선택 설치 · LLM 비용 추적 (토큰 파서) |
 | `omc_autopilot.py` | 태스크 파일 기반 자율 루프 (`--with-omc-autopilot` 또는 `--with-research-tasks`) |
 | `omc_role_suggest.py` | 역할 자동 추천 |
 | `omc_pipeline_guard.py` | TDD 파이프라인 게이트 |
 | `omc_tdd_check.py` | staged 파일 TDD 체크 |
-| `omc_exec.py` | LLM CLI 실행 어댑터 |
-| `omc_chat.py` | 자연어 → OMC 실행 라우팅 |
-| `omc_peer_review.py` | 피어 리뷰 자동화 |
+| `omc_exec.py` | Workflow 또는 Research 선택 설치 · LLM CLI 실행 어댑터 |
+| `omc_chat.py` | Workflow 선택 설치 · 자연어 → OMC 실행 라우팅 |
+| `omc_peer_review.py` | Workflow 선택 설치 · 피어 리뷰 자동화 |
 | `omc_doctor.py` | 설치 상태 진단 |
 | `omc_version.py` | 릴리스·원본·설치 무결성 상태 판정 |
 | `omc_utils.py` | 공통 유틸 (project_root) |

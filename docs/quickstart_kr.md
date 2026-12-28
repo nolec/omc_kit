@@ -149,6 +149,7 @@ Gemini CLI가 별도로 설치된 환경에서 공통 CLI를 통해 실행기를
 ```bash
 # --with-omc-workflow 설치 후 실행
 ./run omc --executor gemini "작업 요청"
+# --with-omc-workflow 설치 필요
 python3 scripts/omc_chat.py --executor gemini "작업 요청"
 ```
 
@@ -248,6 +249,7 @@ python3 -m pytest scripts/test_omc_health.py -q -m slow
 
 ```bash
 # 작업 후 비용 기록
+# --with-omc-workflow 또는 --with-research-tasks 설치 필요
 OMC_EXECUTOR=claude python3 scripts/omc_cost.py record \
   --model claude-sonnet-4-5 --task "작업명"
 

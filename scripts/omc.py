@@ -968,8 +968,8 @@ def main() -> int:
         return _run_script(observation_script, report_args)
 
     if args.command == "peer-review":
-        from omc_source_hash import workflow_available
-        if not workflow_available(kit):
+        from omc_source_hash import peer_review_available
+        if not peer_review_available(kit):
             ap.error("Peer review requires --with-omc-workflow.")
         peer_review_script = kit / "scripts" / "omc_peer_review.py"
         return _run_script(peer_review_script, ["--target", str(args.target), *(["--async-mode"] if getattr(args, "async_mode", False) else [])])

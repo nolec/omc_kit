@@ -340,7 +340,7 @@ class TestSkillTemplateSsot(unittest.TestCase):
         for case in ("verified", "edited", "wrong_receipt", "wrong_target", "unknown_hash"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 target = Path(tmp).resolve()
-                command = [str(root / "scripts/install.py"), "--target", str(target)]
+                command = [str(root / "scripts/install.py"), "--target", str(target), "--with-omc-workflow"]
                 subprocess.run([sys.executable, "-B", *command], check=True, capture_output=True)
                 receipt_path = target / ".omc/install-receipt.json"
                 receipt = json.loads(receipt_path.read_text())

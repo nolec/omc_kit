@@ -166,7 +166,8 @@ def test_reinstall_preserves_agents_and_existing_git_excludes(tmp_path, flags):
 
 
 @pytest.mark.parametrize('staged', [False, True])
-def test_reinstall_preserves_git_deleted_host_docs(tmp_path, staged):
+@pytest.mark.parametrize('force', [False, True])
+def test_reinstall_preserves_git_deleted_host_docs(tmp_path, staged, force):
     def git(*args):
         return subprocess.check_output(
             ['git', '--no-optional-locks', *args], cwd=tmp_path,
@@ -186,7 +187,7 @@ def test_reinstall_preserves_git_deleted_host_docs(tmp_path, staged):
     assert b'D' in status
     index_before = (tmp_path / '.git/index').read_bytes()
 
-    install(tmp_path)
+    install(tmp_path, force=force)
 
     assert all(not (tmp_path / name).exists() for name in names)
     assert git('status', '--porcelain=v1', '-z', '--', *names) == status
@@ -905,9 +906,26 @@ def test_standalone_prompt_modes_and_failure_boundary(tmp_path, setup):
         "from pathlib import Path\nPath('executor-called').touch()\n")
     for command in ('omc', 'omc-chat'):
         result = invoke('bash', 'run', command, '--headless', 'test request')
+        assert result.returncode == 2 and not (project / 'executor-called').exists()
+    # Register only the local test double after checking drift rejection.
+    import hashlib
+    receipt = project / '.omc/install-receipt.json'
+    data = json.loads(receipt.read_text())
+    digest = hashlib.sha256((project / 'scripts/omc_exec.py').read_bytes()).hexdigest()
+    data['entries']['scripts/omc_exec.py'].update(source_sha256=digest, target_sha256=digest)
+    receipt.write_text(json.dumps(data))
+    for command in ('omc', 'omc-chat'):
+        result = invoke('bash', 'run', command, '--headless', 'test request')
         assert result.returncode == 0 and (project / 'executor-called').exists(), result.stderr
         (project / 'executor-called').unlink()
-    (project / 'scripts/auto_prompt.py').write_text('raise SystemExit(7)\n')
+    generator = project / 'scripts/auto_prompt.py'
+    generator.write_text('raise SystemExit(7)\n')
+    for command in ('omc', 'omc-chat'):
+        result = invoke('bash', 'run', command, '--headless', 'test request')
+        assert result.returncode == 2 and not (project / 'executor-called').exists()
+    digest = hashlib.sha256(generator.read_bytes()).hexdigest()
+    data['entries']['scripts/auto_prompt.py'].update(source_sha256=digest, target_sha256=digest)
+    receipt.write_text(json.dumps(data))
     for command in ('omc', 'omc-chat'):
         result = invoke('bash', 'run', command, '--headless', 'test request')
         assert result.returncode == 7 and not (project / 'executor-called').exists()

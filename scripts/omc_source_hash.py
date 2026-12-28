@@ -47,7 +47,9 @@ AUTOMATION_SCRIPTS = frozenset({
     "omc_executor_shadow.py",
     "omc_scope.py",
 })
-NON_DEFAULT_SCRIPTS = RESEARCH_TASK_SCRIPTS | AUTOMATION_SCRIPTS | frozenset({
+EXEC_SCRIPTS = frozenset({"omc_exec.py", "omc_cost.py"})
+WORKFLOW_SCRIPTS = EXEC_SCRIPTS | {"omc_chat.py", "omc_peer_review.py"}
+NON_DEFAULT_SCRIPTS = WORKFLOW_SCRIPTS | RESEARCH_TASK_SCRIPTS | AUTOMATION_SCRIPTS | frozenset({
     "auto_prompt.py",
     "omc_absolute_acceptability_pilot.py",
     "omc_ad_integration_runner.py",
@@ -168,17 +170,14 @@ def _is_candidate_file(source_kit: Path, path: Path) -> bool:
 
 # Independent of files found in the consumer checkout.
 BASE_SCRIPTS = frozenset(DEPLOYED_SCRIPT_EXTRAS) | frozenset({
-    "omc_chat.py",
     "omc_codex_hook_status.py",
     "omc_completion_observation.py",
     "omc_context.py",
     "omc_context_save.py",
-    "omc_cost.py",
     "omc_decision_input.py",
     "omc_doctor.py",
     "omc_domain.py",
     "omc_edit_resume.py",
-    "omc_exec.py",
     "omc_git_hooks.py",
     "omc_guard.py",
     "omc_home_observation.py",
@@ -193,7 +192,6 @@ BASE_SCRIPTS = frozenset(DEPLOYED_SCRIPT_EXTRAS) | frozenset({
     "omc_observation_install_continuity.py",
     "omc_observed_completion.py",
     "omc_output_contract.py",
-    "omc_peer_review.py",
     "omc_pipeline_guard.py",
     "omc_pipeline_history.py",
     "omc_plan_benchmark.py",
@@ -232,14 +230,16 @@ BASE_SCRIPTS = frozenset(DEPLOYED_SCRIPT_EXTRAS) | frozenset({
 PROFILE_FLAGS = ("research_tasks", "autopilot", "workflow")
 
 
-def script_names(*, research_tasks=False, autopilot=False, workflow=False):
-    names = set(BASE_SCRIPTS)
+def script_names(*, research_tasks=False, autopilot=False, workflow=False, compat=()):
+    if not set(compat) <= WORKFLOW_SCRIPTS:
+        raise ValueError("invalid compatibility scripts")
+    names = set(BASE_SCRIPTS).union(compat)
     if research_tasks or autopilot:
         names.update(AUTOMATION_SCRIPTS)
     if research_tasks:
-        names.update(RESEARCH_TASK_SCRIPTS)
+        names.update(RESEARCH_TASK_SCRIPTS, EXEC_SCRIPTS)
     if workflow or autopilot:
-        names.add("auto_prompt.py")
+        names.update(WORKFLOW_SCRIPTS, {"auto_prompt.py"})
     return names
 
 
@@ -260,7 +260,30 @@ def receipt_options(receipt):
         if key in flags and type(flags[key]) is not bool:
             raise ValueError("invalid install profile flag")
         inferred[key] = flags.get(key, inferred[key])
+    retained = compatibility_scripts(receipt)
+    if retained:
+        inferred["compat"] = retained
     return inferred
+
+
+def compatibility_scripts(receipt):
+    """Retain the complete pre-split base without granting optional features."""
+    recorded = receipt.get("compat_scripts")
+    if "compat_scripts" in receipt:
+        if recorded == []:
+            return ()
+        if recorded != sorted(WORKFLOW_SCRIPTS):
+            raise ValueError("invalid compatibility scripts")
+    entries = receipt.get("entries", {})
+    if receipt.get("schema_version") == 3 and all(
+        valid_script_entry(receipt, n, entries.get("scripts/" + n), legacy=True)
+        for n in WORKFLOW_SCRIPTS
+    ):
+        return tuple(sorted(WORKFLOW_SCRIPTS))
+    if recorded or (receipt.get("schema_version") == 3 and
+                    any("scripts/" + n in entries for n in WORKFLOW_SCRIPTS)):
+        raise ValueError("incomplete compatibility scripts")
+    return ()
 
 
 def installed_options(target):
@@ -271,7 +294,10 @@ def installed_options(target):
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("invalid install receipt")
-        return receipt_options(data)
+        options = receipt_options(data)
+        if options.get("compat") and data.get("target") != str(target.resolve()):
+            raise ValueError("compatibility target mismatch")
+        return options
     except (OSError, ValueError) as exc:
         raise ValueError("manifest_policy_error:invalid-install-receipt") from exc
 
@@ -376,12 +402,12 @@ def check_script_inventory(root: Path) -> None:
         names = script_names(**{k: bool(flags & (1 << i)) for i, k in enumerate(PROFILE_FLAGS)})
         expected = set(BASE_SCRIPTS)
         if flags & 1:
-            expected.update(RESEARCH_TASK_SCRIPTS)
+            expected.update(RESEARCH_TASK_SCRIPTS, {"omc_exec.py", "omc_cost.py"})
         if flags & 3:
             expected.update(AUTOMATION_SCRIPTS)
         if flags & 6:
-            expected.add("auto_prompt.py")
-        if names != expected or not SHELL_RUNTIME <= BASE_SCRIPTS:
+            expected.update({"auto_prompt.py", "omc_chat.py", "omc_peer_review.py", "omc_exec.py", "omc_cost.py"})
+        if names != expected or len(names) != (59, 75, 73, 78, 64, 78, 73, 78)[flags] or (flags & 6 and not SHELL_RUNTIME <= names):
             raise ValueError(f"Invalid installation profile {flags}: {names ^ expected}")
         for name in names:
             missing = (dependencies[name] | runtime_scripts(name, dict(autopilot=bool(flags & 2)))) - names
@@ -401,13 +427,15 @@ _RESEARCH_RUNTIME = {
     "omc_sequence.py": _SHADOW_RUNTIME,
     "omc_n_child_scheduler.py": _SHADOW_RUNTIME,
     "omc_n_child_acceptance.py": _SHADOW_RUNTIME | {"omc_n_child_scheduler.py"},
-    "omc_skill_benchmark.py": {"omc_decision_input.py"},
+    "omc_skill_benchmark.py": _EXEC_RUNTIME | {"omc_decision_input.py"},
 }
 
 
 def runtime_scripts(name, options):
     """Resolve by entry point. Research shares automation without requiring Workflow."""
     needed = {name}
+    if name == "omc_peer_review.py":
+        needed.add("omc_review_snapshot.py")
     if name in AUTOMATION_SCRIPTS:
         needed.update(AUTOMATION_SCRIPTS, _EXEC_RUNTIME,
                       {"omc_decision_input.py", "omc_output_contract.py"})
@@ -419,7 +447,7 @@ def runtime_scripts(name, options):
     return needed
 
 
-def valid_script_entry(receipt, name, entry):
+def valid_script_entry(receipt, name, entry, *, legacy=False):
     from omc_setup_gitignore import classify_receipt_entry_ownership
 
     if not isinstance(entry, dict):
@@ -428,7 +456,8 @@ def valid_script_entry(receipt, name, entry):
         return False
     owner = classify_receipt_entry_ownership(receipt, "scripts/" + name, entry)
     if entry.get("policy") == "preserve":
-        return name in BASE_SCRIPTS and entry.get("status") == "preserved" and owner == "preserved"
+        allowed = name in BASE_SCRIPTS or (name in WORKFLOW_SCRIPTS and (legacy or name in compatibility_scripts(receipt)))
+        return allowed and entry.get("status") == "preserved" and owner == "preserved"
     return (entry.get("policy") == "managed_exact" and entry.get("status") == "updated"
             and owner == "exclusive_managed")
 
@@ -445,14 +474,22 @@ def _runtime_conflicts(root, receipt, names):
             continue
         if receipt is None:
             continue
-        if not valid_script_entry(receipt, name, entries.get(rel)):
+        entry = entries.get(rel)
+        if not valid_script_entry(receipt, name, entry):
+            problems.append(rel)
+            continue
+        # A preserved target digest only proves the local file stayed unchanged.
+        expected = (entry.get("kit_sha256") if entry["policy"] == "preserve"
+                    else entry.get("target_sha256"))
+        if not expected or path.stat().st_nlink != 1 or _sha256_file(path) != expected:
             problems.append(rel)
     return problems
 
 
 def optional_conflicts(root: Path, receipt: dict) -> list[str]:
     options = receipt_options(receipt)
-    selected = script_names(**options) - BASE_SCRIPTS
+    # Retention alone grants no execution rights and must not block base upgrades.
+    selected = script_names(**{k: options[k] for k in PROFILE_FLAGS}) - BASE_SCRIPTS
     required = set().union(*(runtime_scripts(name, options) for name in selected))
     if required and receipt.get("target") not in (None, str(root.resolve())):
         return [".omc/install-receipt.json"]
@@ -463,7 +500,7 @@ def conflict_guidance(receipt, conflicts):
     options = receipt_options(receipt)
     affected = []
     for key, label, names in (
-        ("workflow", "Workflow", {"auto_prompt.py"}),
+        ("workflow", "Workflow", {"auto_prompt.py", "omc_peer_review.py"}),
         ("autopilot", "Autopilot", AUTOMATION_SCRIPTS),
         ("research_tasks", "Research", RESEARCH_TASK_SCRIPTS | AUTOMATION_SCRIPTS),
     ):
@@ -495,6 +532,10 @@ def script_enabled(root: Path, name: str, *, dependencies=()) -> bool:
         return not _runtime_conflicts(root, receipt, runtime_scripts(name, options).union(dependencies))
     except (OSError, ValueError, TypeError, KeyError, ImportError):
         return False
+
+
+def peer_review_available(root: Path) -> bool:
+    return workflow_available(root) and script_enabled(root, "omc_peer_review.py")
 
 
 def automation_available(root: Path) -> bool:

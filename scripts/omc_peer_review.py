@@ -9,7 +9,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import omc_review_snapshot
 
 
 def _run(cmd: list[str], cwd: Path) -> str:
@@ -21,6 +20,7 @@ def _run(cmd: list[str], cwd: Path) -> str:
 
 
 def _untracked_diff(project_root: Path, path: str) -> str:
+    import omc_review_snapshot
     candidate = project_root / path
     if candidate.is_file() or candidate.is_symlink():
         proc = subprocess.run(
@@ -42,6 +42,7 @@ def freeze_peer_input(project_root: Path) -> dict[str, object]:
     """Capture every review input before an async child can observe later edits."""
     project_root = project_root.resolve()
     base_commit = _run(["git", "rev-parse", "--verify", "HEAD^{commit}"], project_root).strip()
+    import omc_review_snapshot
     candidate = omc_review_snapshot.build_worktree_candidate(
         project_root, base_commit=base_commit
     )
@@ -81,12 +82,13 @@ def main() -> int:
     # Reject an incomplete installation before freezing input or detaching.
     missing = [p.name for p in (omc_script, exec_script, kit_dir / "scripts/auto_prompt.py",
                                 kit_dir / "scripts/omc_cost.py") if not p.is_file()]
-    from omc_source_hash import workflow_available
-    if not missing and not workflow_available(kit_dir):
+    from omc_source_hash import peer_review_available
+    if not missing and not peer_review_available(kit_dir):
         missing.append("managed workflow profile")
     if missing:
         print(f"Peer review requires --with-omc-workflow. Missing: {', '.join(missing)}", file=sys.stderr)
         return 2
+    import omc_review_snapshot
     try:
         frozen = (
             {

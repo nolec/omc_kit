@@ -22,18 +22,14 @@ _EXPECTED_SCRIPTS = {
     "install.py",
     "omc.py",
     "compose_prompt.py",
-    "omc_chat.py",
     "omc_context.py",
     "omc_context_save.py",
-    "omc_cost.py",
     "omc_doctor.py",
     "omc_domain.py",
-    "omc_exec.py",
     "omc_guard.py",
     "omc_hooks.py",
     "omc_hub_push.py",
     "omc_lesson.py",
-    "omc_peer_review.py",
     "omc_pipeline_guard.py",
     "omc_quality_gate.py",
     "omc_role_suggest.py",
@@ -57,6 +53,10 @@ _AUTOMATION = {
 }
 
 _DEFAULT_EXCLUDED_SCRIPTS = {
+    "omc_peer_review.py",
+    "omc_exec.py",
+    "omc_cost.py",
+    "omc_chat.py",
     "auto_prompt.py",
     "autopilot.py",
     "safe_trash.py",
@@ -120,7 +120,7 @@ def test_install_copies_version_contract_without_project_version_file(
 def test_default_omits_research_scripts_and_receipt_entries(installed_target: Path) -> None:
     from omc_source_hash import NON_DEFAULT_SCRIPTS
 
-    assert len(NON_DEFAULT_SCRIPTS) == 57
+    assert len(NON_DEFAULT_SCRIPTS) == 61
     assert _AUTOMATION | _RESEARCH_EXECUTION <= NON_DEFAULT_SCRIPTS
     assert "omc_scope_check.py" in _scripts(installed_target)
     assert {
@@ -222,3 +222,37 @@ def test_missing_research_execution_guides_install(installed_target, args):
     )
     assert result.returncode == 2
     assert "--with-research-tasks" in result.stderr and "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize('name', ['auto_prompt.py', 'compose_prompt.py', 'omc_utils.py', 'omc_state.py'])
+def test_workflow_detects_runtime_drift(tmp_path, name):
+    from omc_source_hash import workflow_available, optional_conflicts
+    subprocess.run([sys.executable, str(_INSTALL_PY), '--target', str(tmp_path),
+                    '--with-omc-workflow'], check=True, capture_output=True)
+    assert workflow_available(tmp_path)
+    (tmp_path/'scripts'/name).write_text('# changed')
+    receipt = json.loads((tmp_path/'.omc/install-receipt.json').read_text())
+    assert not workflow_available(tmp_path)
+    assert 'scripts/'+name in optional_conflicts(tmp_path, receipt)
+
+
+@pytest.mark.parametrize('changed', [False, True])
+def test_preserved_peer_requires_official_content(tmp_path, changed):
+    from omc_source_hash import peer_review_available, workflow_available, optional_conflicts
+    cmd = [sys.executable, str(_INSTALL_PY), '--target', str(tmp_path), '--with-omc-workflow']
+    subprocess.run(cmd, check=True, capture_output=True)
+    path = tmp_path/'.omc/install-receipt.json'
+    data = json.loads(path.read_text())
+    rel = 'scripts/omc_peer_review.py'
+    if changed:
+        (tmp_path/rel).write_text('# user-owned')
+    original = (tmp_path/rel).read_bytes()
+    data.pop('compat_scripts')
+    data['entries'][rel].update(policy='preserve', ownership='preserved', status='preserved', source_sha256='')
+    path.write_text(json.dumps(data))
+    subprocess.run(cmd+['--force'], check=True, capture_output=True)
+    receipt = json.loads(path.read_text())
+    assert (tmp_path/rel).read_bytes() == original and receipt['entries'][rel]['policy']=='preserve'
+    assert workflow_available(tmp_path)
+    assert peer_review_available(tmp_path) == (not changed)
+    assert (rel in optional_conflicts(tmp_path, receipt)) == changed

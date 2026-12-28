@@ -259,7 +259,7 @@ def _is_bounded_previous_managed_path(relative_path: str) -> bool:
 
 def _build_install_manifest(
     source_kit: Path, target: Path, *,
-    research_tasks: bool = False, autopilot: bool = False, workflow: bool = False
+    research_tasks: bool = False, autopilot: bool = False, workflow: bool = False, compat=()
 ) -> dict[str, dict[str, str]]:
     """Return managed install paths without scanning unrelated project files."""
     manifest: dict[str, dict[str, str]] = {}
@@ -337,8 +337,9 @@ def _build_install_manifest(
                 "setup_created": entry.get("setup_created") is True,
                 "registered_current_install": False,
             }
+    selected = script_names(research_tasks=research_tasks, autopilot=autopilot, workflow=workflow, compat=compat)
     for source in sorted((source_kit / "scripts").glob("*.py")):
-        if not is_deployed_script_name(source.name, research_tasks=research_tasks, autopilot=autopilot, workflow=workflow):
+        if source.name not in selected:
             continue
         rel = f"scripts/{source.name}"
         if rel in manifest:
@@ -385,7 +386,8 @@ def _write_install_receipt(
         "entries": entries,
     }
     if script_options is not None:
-        receipt["script_profile"] = script_options
+        receipt["script_profile"] = {k: v for k, v in script_options.items() if k != "compat"}
+        receipt["compat_scripts"] = sorted(script_options.get("compat", ()))
         receipt["profile_sha256"] = profile_digest
     update_managed_gitignore(
         target, receipt, sync_migration_receipt=True, preserve_existing=reinstall,
@@ -737,6 +739,7 @@ def _copy_receipt_verified_guide(
 # Exact OMC automation launchers shipped at 79be6775, before selection checks.
 # Only an explicit selection may migrate these unregistered copies.
 _AUTOMATION_PRE_GUARD = {
+    "omc_skill_benchmark.py": "b9c64aa6f3a4a275f527863fbfbe22f1d2474f85f26b512163d11e1b078afd45",
     "omc_autopilot.py": "d826ce3e5d52156ec5a2035f25fb1f7e986f7a4b8477794ac59bb74db5dbd270",
     "omc_orchestrator.py": "7f062b291953d59774b6057ed6bd4244cbaaaf3d5c8eb2fa79fb61665e43d835",
 }
@@ -872,7 +875,7 @@ def _remove_legacy_overlay(dst: Path, marker: str) -> None:
         dst.unlink()
 
 
-def _write_generated_file(dst: Path, content: str, *, force: bool) -> None:
+def _write_generated_file(dst: Path, content: str, *, force: bool, exact=False) -> None:
     """Write a generated target and register it for receipt finalization."""
     if dst.exists() and not force:
         if dst.is_file():
@@ -884,7 +887,7 @@ def _write_generated_file(dst: Path, content: str, *, force: bool) -> None:
         return
     previous_target_sha256 = _sha256_file(dst) if dst.is_file() else ""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(content.rstrip() + "\n", encoding="utf-8")
+    dst.write_text(content if exact else content.rstrip() + "\n", encoding="utf-8")
     _register_generated_output(
         dst, previous_target_sha256=previous_target_sha256
     )
@@ -906,7 +909,7 @@ def _merge_agents_template(dst: Path, omc_block: str) -> None:
         _register_generated_output(dst, previous_target_sha256="")
         return
 
-    current = dst.read_text(encoding="utf-8")
+    current = dst.read_bytes().decode("utf-8")
     block_lines = [line for line in omc_block.splitlines() if line.strip()]
     block_start = block_lines[0] if block_lines else AGENTS_OMC_BEGIN
     block_end = block_lines[-1] if block_lines else AGENTS_OMC_END
@@ -914,9 +917,7 @@ def _merge_agents_template(dst: Path, omc_block: str) -> None:
     if block_start in current and block_end in current and current.index(block_start) <= current.index(block_end):
         start = current.index(block_start)
         end = current.index(block_end) + len(block_end)
-        while end < len(current) and current[end] == "\n":
-            end += 1
-        merged = current[:start] + omc_block + current[end:]
+        merged = current[:start] + omc_block.rstrip("\n") + current[end:]
     else:
         legacy_start = None
         if AGENTS_ETHOS_MARKER in current and AGENTS_OMC_MARKER in current:
@@ -940,15 +941,15 @@ def _merge_agents_template(dst: Path, omc_block: str) -> None:
             if suffix:
                 merged += "\n" + suffix
         else:
-            merged = current.rstrip() + "\n\n" + omc_block
+            merged = current + ("\n" if current.endswith("\n") else "\n\n") + omc_block
 
-    _write_generated_file(dst, merged, force=True)
+    _write_generated_file(dst, merged, force=True, exact=True)
 
 
 def _deployed_script_names(
-    kit_root: Path, *, research_tasks: bool = False, autopilot: bool = False, workflow: bool = False
+    kit_root: Path, *, research_tasks: bool = False, autopilot: bool = False, workflow: bool = False, compat=()
 ) -> set[str]:
-    return script_names(research_tasks=research_tasks, autopilot=autopilot, workflow=workflow)
+    return script_names(research_tasks=research_tasks, autopilot=autopilot, workflow=workflow, compat=compat)
 
 
 def _ensure_executable(path: Path) -> None:
@@ -1239,7 +1240,7 @@ def _main() -> int:
         force = False
     validate_active_migration(tgt)
     reinstall = (tgt / INSTALL_RECEIPT).is_file()
-    deleted_host_docs = git_deleted_host_docs(tgt) if reinstall and not force else set()
+    deleted_host_docs = git_deleted_host_docs(tgt) if reinstall else set()
     templates = _templates_root(source_kit)
     global _INSTALL_POLICY_ROOT, _INSTALL_POLICY_MANIFEST
     manifest_started = time.perf_counter()
@@ -1257,13 +1258,19 @@ def _main() -> int:
     workflow = args.with_omc_workflow or previous.get("workflow", False) or bool(selected_skills & {"omc-autopilot", "omc-ship"})
     if workflow:
         selected_skills.update(OMC_WORKFLOW_SKILLS)
-    script_options = dict(research_tasks=research_tasks, autopilot="omc-autopilot" in selected_skills, workflow=workflow)
+    script_options = dict(compat=previous.get("compat", ()), research_tasks=research_tasks, autopilot="omc-autopilot" in selected_skills, workflow=workflow)
     expected = set(_deployed_script_names(source_kit, **script_options))
     missing = {n for n in expected if not (source_kit / "scripts" / n).is_file()
                or (source_kit / "scripts" / n).is_symlink()}
     if missing:
         raise ValueError(f"manifest_policy_error:incomplete source profile: {sorted(missing)}")
     install_manifest = _build_install_manifest(source_kit, tgt, **script_options)
+    for name in script_options["compat"]:
+        rel = "scripts/" + name
+        entry, path = install_manifest[rel], tgt / rel
+        if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+                or (entry["policy"] != "preserve" and not _can_refresh_receipted_file(path, rel, entry, path.stat()))):
+            raise ValueError(f"manifest_policy_error:local_conflict:{rel}")
     if not auto_update:
         requested = script_names(
             research_tasks=args.with_research_tasks or migrate_tasks,
@@ -1501,6 +1508,11 @@ def _main() -> int:
         )
         for rel, entry in receipt_manifest.items()
     }
+    # Record the trusted source separately. Never promote local bytes on reinstall.
+    for name in expected:
+        entry = receipt_entries["scripts/" + name]
+        if entry["policy"] == "preserve":
+            entry["kit_sha256"] = _sha256_file(source_kit / "scripts" / name)
     saved_receipt = _write_install_receipt(
         tgt,
         source_identity=source_identity,
