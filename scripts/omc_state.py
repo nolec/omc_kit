@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import UserDict
 from collections.abc import Callable
 from contextlib import contextmanager
 import fcntl
@@ -17,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -40,7 +42,14 @@ from omc_decision_input import (  # noqa: E402
     resolve_status_followup_from_input,
 )
 
-_LOCK_REGISTRY: dict[str, dict[str, object]] = {}
+class _OwnedLocks(threading.local, UserDict):
+    """Only the thread holding the open file may re-enter its flock."""
+
+    def __init__(self):
+        UserDict.__init__(self)
+
+
+_LOCK_REGISTRY = _OwnedLocks()
 _CAPTURE_OUTPUT_LIMIT = 1024 * 1024
 _CAPTURE_FIELDS = {
     "READY": {
@@ -188,28 +197,17 @@ def _omc_lock(project_root: Path):
     path = _lock_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     key = str(path.resolve())
-    state = _LOCK_REGISTRY.get(key)
-    if state is None:
-        fh = path.open("a+", encoding="utf-8")
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        state = {"fh": fh, "depth": 1}
-        _LOCK_REGISTRY[key] = state
-    else:
-        state["depth"] = int(state["depth"]) + 1
-    try:
+    if key in _LOCK_REGISTRY:
         yield
-    finally:
-        state = _LOCK_REGISTRY.get(key)
-        if state is None:
-            return
-        depth = int(state["depth"]) - 1
-        if depth > 0:
-            state["depth"] = depth
-            return
-        fh = state["fh"]
-        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        fh.close()
-        _LOCK_REGISTRY.pop(key, None)
+        return
+    with path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        _LOCK_REGISTRY[key] = fh
+        try:
+            yield
+        finally:
+            _LOCK_REGISTRY.pop(key)
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -3104,7 +3102,7 @@ def _format_handoff_note(session: dict[str, object], *, project_root: Path) -> s
         limit=2,
     )
     last_run_line = "none"
-    next_line = next_priority
+    focus, next_line = _handoff_focus(request_kind)
     if recent_runs:
         run = recent_runs[0]
         bits = _result_summary_bits(run)

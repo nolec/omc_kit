@@ -51,8 +51,9 @@ def _auto_compact(project_root: Path) -> dict[str, object]:
     return {"status": "skipped", "reason": f"count {session_count} < threshold {threshold}"}
 
 
-def _run_shell(project_root: Path, command: str) -> int:
-    proc = subprocess.run(command, cwd=project_root, shell=True, check=False)
+def _run_shell(project_root: Path, command: str, *, event="") -> int:
+    env = dict(os.environ, OMC_CONTEXT_EVENT=event)
+    proc = subprocess.run(command, cwd=project_root, shell=True, check=False, env=env)
     return int(proc.returncode)
 
 
@@ -74,7 +75,7 @@ def _run_hook(project_root: Path, event: str, hook: dict) -> dict[str, object]:
         command = str(hook.get("command", "")).strip()
         if not command:
             raise ValueError("Shell hook requires `command`.")
-        code = _run_shell(project_root, command)
+        code = _run_shell(project_root, command, event=event)
         return {"status": "ok" if code == 0 else "error", "type": "shell", "command": command, "code": code}
 
     raise ValueError(f"Unknown hook type: {hook_type}")

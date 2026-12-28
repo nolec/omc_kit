@@ -60,3 +60,7 @@ description: "작업 상태 확인(어디까지 했어), 프로젝트 복귀(이
 
    계획이나 원장이 명확하지 않으면 `state status --target . --resume`으로 WIP와 Git을 확인하고, 원장 대조를 마치려면 어떤 경로가 필요한지 알립니다.
 4. `MATCH`와 `INCLUDED`를 확인하고, 계획과 원장의 완료 기록 및 현재 작업 트리에서 첫 미완료 작업을 읽어 제시합니다. `MISMATCH`, `NOT_INCLUDED`, `UNKNOWN`이면 멈추고 불일치나 확인이 필요한 항목을 보고합니다. WIP의 다음 작업은 저장 당시 메모로 표시합니다. 복원만 요청했으면 재개 지점을 보고하고, 이어서 진행하라고 요청했으면 확인한 지점에서 기존 실행 흐름을 따릅니다.
+
+## 선택 경험 연결
+
+기존 복원 출력과 경고를 유지한다. 선택한 WIP에 결정·검증 참조가 있으면 omc-lesson의 `python3 scripts/omc_lesson.py recall --task resume --wip latest`를 사용한다. 직전 메모는 previous로 바꾼다. 지원하지 않으면 경험 조회만 생략한다. 동일 작업의 제안 키가 있으면 사용자가 요청한 save에만 --proposed-key를 전달하고 재개 후 propose에 같은 --wip를 지정한다. 기존 작업 ID가 있으면 propose와 요청받은 WIP 저장에 같은 --work-id ID를 전달한다. ID를 새로 만들거나 자동 저장하지 않는다.

@@ -13,11 +13,19 @@ omc_context.py — 세션 시작 시 프로젝트 컨텍스트 자동 수집 + �
   python3 scripts/omc_context.py --no-auto-confirm   # 자동 confirm 비활성화
 """
 from __future__ import annotations
-import argparse, json, subprocess, sys
+import argparse, json, os, subprocess, sys
 
-from omc_lesson import recommend_lessons
 from datetime import datetime
 from pathlib import Path
+from omc_lesson import recommend_lessons
+
+
+def _context_recommendations(root, query, count):
+    # Session startup has no task scope. Leave recall to the task-specific skill.
+    if os.environ.get("OMC_CONTEXT_EVENT") == "session_start":
+        return False, []
+    return recommend_lessons(root, query, count)
+
 
 def _run(cmd, cwd, fallback=""):
     try:
@@ -102,7 +110,7 @@ def _lesson_query(git_info: dict | None) -> str:
 
 
 def _collect_lessons(root, git_info: dict | None = None, n: int = 5) -> str:
-    matched, lessons = recommend_lessons(root, _lesson_query(git_info), n)
+    matched, lessons = _context_recommendations(root, _lesson_query(git_info), n)
     if not lessons:
         return ""
     heading = "## 관련 교훈 (BM25 — 현재 작업 기준)" if matched else f"## 최근 교훈 (최대 {n}개)"
@@ -119,7 +127,7 @@ def write_lessons_inject(root: Path, top_n: int = 3, git_info: dict | None = Non
     out_path = root / ".cursor/rules/omc-lessons-inject.mdc"
     if git_info is None and (root / ".omc/lessons").is_dir():
         git_info = _collect_git_info(root)
-    matched, lessons = recommend_lessons(root, _lesson_query(git_info), top_n)
+    matched, lessons = _context_recommendations(root, _lesson_query(git_info), top_n)
     if not lessons:
         out_path.unlink(missing_ok=True)
         return
@@ -134,7 +142,7 @@ def write_lessons_inject(root: Path, top_n: int = 3, git_info: dict | None = Non
 
 
 def _print_lessons_to_console(root: Path, git_info: dict | None = None, n: int = 3) -> None:
-    _, lessons = recommend_lessons(root, _lesson_query(git_info), n)
+    _, lessons = _context_recommendations(root, _lesson_query(git_info), n)
     if not lessons:
         return
     print(f"[CONTEXT] 💡 관련 교훈 {len(lessons)}개")

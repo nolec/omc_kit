@@ -15,6 +15,10 @@ omc_lesson.py — Compound Engineering 교훈 관리
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+from difflib import SequenceMatcher
+from itertools import zip_longest
 import hashlib
 import json
 import os
@@ -249,20 +253,29 @@ def _lesson_scores(query, docs):
     return [(score, path, originals[path]) for score, path, _ in _bm25_scores(query, index)]
 
 
+def _checked_lesson_fields(body):
+    """Keep the shared parser stable while enforcing OMC result eligibility."""
+    fields = _lesson_fields(body)
+    declared = sum(1 for line in body.splitlines() if re.match(r"^#+\s*검증\s*결과", line.strip()))
+    if declared and (declared != 1 or not fields["result"]):
+        raise ValueError("ambiguous verification result")
+    return fields
+
+
 def _safe_lesson(path):
     if _unsafe_lesson(path.name):
         return None
     body = _read_lesson_body(path)
     if body is not None:
         try:
-            _lesson_fields(body)
+            _checked_lesson_fields(body)
         except ValueError:
             return None
     return body
 
 
 def _eligible_for_injection(body):
-    fields = _lesson_fields(body)
+    fields = _checked_lesson_fields(body)
     # Older OMC lessons have no separate result field. Keep their recall policy.
     return not fields["result"] or (
         fields["result"] == "passed" and fields["verify"].startswith("reported: ")
@@ -506,7 +519,7 @@ def cmd_add(root: Path, args) -> int:
         verify=verify,
     )
     try:
-        fields = _lesson_fields(content)
+        fields = _checked_lesson_fields(content)
         if not fields["rule"]:
             raise ValueError
     except ValueError:
@@ -584,7 +597,7 @@ def cmd_search(root: Path, query: str, top_n: int = 5) -> int:
     if not hits:
         # BM25 히트 없으면 단순 포함 검색 fallback
         q_low = query.lower()
-        hits = [(0.0, p, c) for p, c in docs if q_low in _lesson_terms(_lesson_fields(c)).lower()][:top_n]
+        hits = [(0.0, p, c) for p, c in docs if q_low in _lesson_terms(_checked_lesson_fields(c)).lower()][:top_n]
         if not hits:
             print(f"[LESSON] '{query}' 검색 결과 없음")
             return 0
@@ -594,7 +607,7 @@ def cmd_search(root: Path, query: str, top_n: int = 5) -> int:
         lines = content.splitlines()
         title = next((l.lstrip("# ").strip() for l in lines if l.startswith("# ")), path.stem)
         tags_line = next((l for l in lines if l.startswith("태그:")), "")
-        snippet = _snippet(_lesson_terms(_lesson_fields(content)), q_tokens)
+        snippet = _snippet(_lesson_terms(_checked_lesson_fields(content)), q_tokens)
         score_bar = "█" * min(int(score * 2), 10)
         print(f"  {rank}. {title}")
         if tags_line:
@@ -652,7 +665,7 @@ def cmd_recent(root: Path, n: int = 5) -> int:
         content = _safe_lesson(f)
         if content is None or not _eligible_for_injection(content):
             continue
-        fields = _lesson_fields(content)
+        fields = _checked_lesson_fields(content)
         title = fields["title"] or f.stem
         rule = fields["rule"] or "(없음)"
         print(f"- **{title}**")
@@ -705,7 +718,7 @@ def recommend_lessons(
     matched, selected = _rank_lessons(docs, query, top_n, fallback_to_recent)
     results = []
     for path, content in selected:
-        fields = _lesson_fields(content)
+        fields = _checked_lesson_fields(content)
         title = fields["title"] or path.stem
         rule = fields["rule"] or "(없음)"
         tags = "태그: " + fields["tags"] if fields["tags"] else ""
@@ -950,7 +963,7 @@ def _rank_decisions(root, args, matches):
     return [views[p] for p in ranked[:args.top]]
 
 
-def _decision_inventory(folder, issues, diagnostics=None):
+def _decision_inventory(folder, issues, diagnostics=None, *, foreign=None):
     """Inspect both sides of each retraction without exporting filenames or prose."""
     try:
         entries = list(folder.iterdir())
@@ -984,11 +997,18 @@ def _decision_inventory(folder, issues, diagnostics=None):
                 continue
             active[path] = record
         except _DecisionIssue as exc:
+            if (foreign is not None and str(exc) == "unsupported" and candidate == path
+                    and path not in markers and _experience_external(path, foreign)):
+                continue
             note(str(exc), candidate)
         except OSError:
             note("unreadable", candidate)
         except (ValueError, RuntimeError, OverflowError):
             note("malformed", candidate)
+
+    if foreign:
+        for target in set(successors.values()).intersection(foreign):
+            note("unsupported", target)
 
     # Each record has at most one successor. Count each cycle once.
     visited = set()
@@ -1099,12 +1119,528 @@ def _decision_parser(sub) -> None:
 # CLI
 # ---------------------------------------------------------------------------
 
+# Task-scoped experience retrieval and approval. No implicit record writes.
+GENERIC = set("검증 테스트 수정 오류 작업 데이터 결과 환경 확인 변경 기능 파일 코드 실패 발생 일반 성공 general failed failure unknown test tests fix error index main src apps data result update file".split())
+
+
+def _experience_require(ok):
+    if not ok:
+        raise ValueError("invalid experience input")
+
+
+def _experience_terms(text):
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text).replace("_", " ")
+    for word in _tokenize(unicodedata.normalize("NFKC", text)):
+        word = re.sub(r"(?<=[가-힣][가-힣])(?:에서|으로|에는|은|는|을|를|이|가|에|의|와|과)$", "", word)
+        if word not in GENERIC:
+            yield word
+
+
+def _experience_clean(value):
+    _experience_require(isinstance(value, str) and value.strip() and len(value) <= 2048
+            and value.isprintable() and not _unsafe_lesson(value))
+    return value.strip()
+
+
+def _experience_scope(root, names):
+    _experience_require(isinstance(names, list))
+    _experience_require(all("\\" not in name for name in names))
+    paths = sorted({_scope_name(_experience_clean(p)) for p in names})
+    for name in paths:
+        _experience_require(not any(x.lower() in (".git", ".omc") for x in Path(name).parts))
+        _experience_require((root / name).resolve() == root / name)
+    return paths
+
+
+def _experience_lesson_inventory(root):
+    folder = root / _LESSONS_DIR
+    _experience_require(folder.resolve() == folder)
+    try:
+        entries = list(folder.iterdir())
+    except FileNotFoundError:
+        return {}
+    bodies = {p for p in entries if p.name.endswith(".md")}
+    markers = {p for p in entries if p.name.endswith(".md.retracted.json")}
+    _experience_require(markers <= {_retraction(p) for p in bodies})
+    records = {}
+    for path in sorted(bodies):
+        body = _safe_lesson(path)
+        _experience_require(body is not None)
+        fields = _checked_lesson_fields(body)
+        _experience_require(fields["title"])
+        marker = _retraction(path)
+        retired = _read_retraction(marker) if marker in markers else None
+        if retired and retired.get("replacement"):
+            _experience_require(_replacement_status(path, retired["replacement"]) in ("활성", "다시 철회됨"))
+        records[path] = (body, fields, retired)
+    for path in records:
+        seen = set()
+        while (marker := records[path][2]) and marker.get("replacement"):
+            _experience_require(path not in seen)
+            seen.add(path)
+            path = path.with_name(marker["replacement"])
+    return records
+
+
+def _experience_rank_lessons(records, tokens):
+    docs, seen = [], set()
+    for path, (body, fields, retired) in records.items():
+        if not fields["rule"] or retired or body in seen or not _eligible_for_injection(body):
+            continue
+        seen.add(body)
+        text = list(_experience_terms(_lesson_terms(fields)))
+        core = set(_experience_terms(" ".join(fields[k] for k in ("title", "symptom", "tags"))))
+        if tokens & core or len(tokens.intersection(text)) >= 2:
+            docs.append((path, " ".join(text)))
+    out = []
+    for score, path, _ in _bm25_scores(" ".join(sorted(tokens)), docs):
+        if score > 0:
+            body, fields, _ = records[path]
+            out.append((dict(kind="lesson", status="reported" if fields["result"] else "legacy",
+                             match="terms"), _record_digest([path.name, body]), fields))
+    return out
+
+
+def _experience_weave(groups):
+    for batch in zip_longest(*groups):
+        yield from (item for item in batch if item is not None)
+
+
+def _experience_decisions(root, paths, tokens, issues):
+    active = _decision_inventory(_decision_folder(root), issues)
+    counts = Counter(n for r in active.values() for n in r["files"])
+    groups = []
+    for path in paths or ([None] if tokens else []):
+        matches = {p: r for p, r in active.items() if not path or path in r["files"]}
+        args = argparse.Namespace(query="" if path else " ".join(sorted(tokens)), top=len(matches))
+        groups.append(_rank_decisions(root, args, matches))
+    rows = {}
+    for item in _experience_weave(groups):
+        key = item["id"]
+        shared = any(counts[n] > 1 for n in item["paths"])
+        rows[key] = (dict(kind="decision", id=key, shared_scope=shared, status=item["status"],
+                          match="path" if paths else "terms"), key, item)
+    return rows, active, counts
+
+
+def _experience_selected_wip(root, which):
+    import omc_context_save as w
+    path = w._wip_path(root)
+    if which == "previous":
+        path = w._previous_path(path)
+    _experience_require(path.resolve().is_relative_to(root / ".omc/wip") and path.resolve() == path)
+    raw, _ = w._read_wip(path, restoring=True)
+    def checked(pairs):
+        row = w._WipObject(pairs)
+        _experience_require(not row.duplicates)
+        return row
+    return json.loads(raw, object_pairs_hook=checked)
+
+
+def _experience_snapshots(root):
+    from omc_state import _status_read_bytes
+    from omc_verification import VerificationSnapshots
+    return VerificationSnapshots(root, _status_read_bytes)
+
+
+def _experience_verification(root, memo, issues):
+    import omc_context_save as w
+    refs = memo["verification_refs"]
+    _experience_require(type(memo["verification_version"]) is int and memo["verification_version"] == 1
+            and isinstance(refs, list) and 1 <= len(refs) <= 3)
+    snap = _experience_snapshots(root)
+    _experience_require(memo["verification_project_digest"] == snap.project)
+    rows = [row for row, _ in w._verification_rows(refs)]
+    selected = [(i, row) for i, row in enumerate(rows, 1) if row]
+    if len(selected) != len(rows):
+        issues["verification_invalid"] += len(rows) - len(selected)
+    results = snap.resolve_many([row for _, row in selected])
+    out = []
+    for (i, row), result in zip(selected, results, strict=True):
+        if result["next"] == "review_reference":
+            issues["verification_unverified"] += 1
+            continue
+        out.append((dict(kind="verification", status=result["next"], match="wip", position=i),
+                    _record_digest(row), {}))
+    return out
+
+
+def _experience_linked(root, memo, active, counts, issues):
+    ids = memo.get("decision_ids", [])
+    _experience_require(isinstance(ids, list) and all(isinstance(x, str) for x in ids))
+    by_id = {v["id"]: v for v in active.values()}
+    out = []
+    for key in dict.fromkeys(ids):
+        try:
+            saved = memo["decision_digests"][key]
+            _experience_require(saved and saved == _record_digest(by_id[key]))
+            marker = memo["decision_retractions"][key] if "decision_retractions" in memo else None
+            view = decision_details(root, key, expected_digest=saved, saved_retraction=marker)
+            _experience_require(view["status"] in ("current", "stale"))
+            shared = any(counts[n] > 1 for n in view["paths"])
+            out.append((dict(kind="decision", id=key, status=view["status"], shared_scope=shared,
+                             match="wip"), key, view))
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+            issues["wip_mismatch"] += 1
+    return out
+
+
+def _experience_recall(root, args):
+    paths = _experience_scope(root, args.path)
+    tokens = set(_experience_terms(_experience_clean(args.query))) if args.query else set(_experience_terms(" ".join(Path(p).stem for p in paths)))
+    _experience_require((args.task == "resume") == bool(args.wip))
+    issues, sources = Counter(), dict.fromkeys(("lesson", "decision", "wip", "verification"), "skipped")
+    lessons, direct, refs, rows, active, counts = [], [], [], {}, {}, {}
+    legacy_skipped = 0
+    if tokens:
+        try:
+            records = _experience_lesson_inventory(root)
+            legacy_skipped = sum(not f["rule"] and not marker for _, f, marker in records.values())
+            lessons = _experience_rank_lessons(records, tokens)
+            sources["lesson"] = "found" if lessons else "no_match"
+        except (ValueError, OSError, RuntimeError, TypeError):
+            sources["lesson"] = "incomplete"
+            issues["lesson_invalid"] += 1
+    if paths or tokens or args.wip:
+        try:
+            rows, active, counts = _experience_decisions(root, paths, tokens, issues)
+            if not paths and not tokens:
+                rows.clear()
+            if issues.keys() - {"lesson_invalid"}:
+                rows.clear()
+                active.clear()
+                sources["decision"] = "incomplete"
+            else:
+                sources["decision"] = "found" if rows else "no_match"
+        except (OSError, ValueError, RuntimeError):
+            sources["decision"] = "unavailable"
+            issues["decision_unavailable"] += 1
+    if args.wip:
+        try:
+            memo = _experience_selected_wip(root, args.wip)
+            direct = _experience_linked(root, memo, active, counts, issues)
+            for key in memo.get("decision_ids", []):
+                rows.pop(key, None)
+            sources["wip"] = "incomplete" if issues["wip_mismatch"] else ("found" if direct else "no_match")
+            if any(k.startswith("verification_") for k in memo):
+                try:
+                    refs = _experience_verification(root, memo, issues)
+                    sources["verification"] = ("incomplete" if len(refs) != len(memo["verification_refs"])
+                                               else "found")
+                except Exception:
+                    sources["verification"] = "incomplete"
+                    issues["verification_unverified"] += 1
+        except Exception:
+            rows.clear()
+            sources["wip"] = "unavailable"
+            issues["wip_unavailable"] += 1
+    groups = [direct, refs, list(rows.values()), lessons]
+    if args.task == "bug":
+        groups.reverse()
+    ranked = list(_experience_weave(groups))
+    shared = any(meta.get("shared_scope") for meta, _, _ in ranked)
+    status = "found" if ranked else "no_match"
+    if issues:
+        status = "unavailable" if set(sources.values()) <= {"unavailable", "skipped"} else "incomplete"
+    # Bind even omitted conflicts and the current bytes of every associated path.
+    files = {n for _, _, row in ranked for n in row.get("paths", [])} | set(paths)
+    current = {}
+    for name in sorted(files):
+        try:
+            current[name] = _fingerprint(root, name)
+        except (OSError, ValueError, RuntimeError):
+            current[name] = None
+    stamp = _record_digest([str(root), args.task, args.wip, paths, sorted(tokens), current, sources, issues, ranked])
+    result = dict(version=1, status=status, legacy_skipped=legacy_skipped, sources=sources, issues=issues, shared_scope=shared,
+                  review_required=True, matches=[], omitted=max(0, len(ranked)-3))
+    for meta, key, record in ranked[:3]:
+        handle = _record_digest([stamp, meta["kind"], key])
+        result["matches"].append(dict(meta, key=handle))
+        if args.inspect == handle:
+            result["untrusted_detail"] = record
+    _experience_require(args.inspect is None or "untrusted_detail" in result)
+    return result
+
+
+def _experience_normalize(text):
+    return "".join(re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold())).replace("_", "")
+
+
+def _experience_similar(a, b):
+    a, b = _experience_normalize(a), _experience_normalize(b)
+    return bool(a and b and (a == b or SequenceMatcher(None, a[:2048], b[:2048]).ratio() >= .82))
+
+
+def _experience_evidence(root, data, paths):
+    started = datetime.fromisoformat(data["started"])
+    _experience_require(data["unresolved"] is False and started.tzinfo is not None)
+    ref = data["ref"]
+    _experience_require(ref.startswith("note:"))
+    snap = _experience_snapshots(root)
+    row = snap.snapshot(ref)
+    result, = snap.resolve_many([row])
+    view = result["view"]
+    _experience_require(result["next"] == "check_environment" and view["result"] == "passed"
+            and view["files_since_record"] == "unchanged" and set(view["paths"]) == set(paths))
+    note = snap.notes.notes[ref[5:]]
+    created = datetime.fromisoformat(note["created_at"])
+    _experience_require(started <= created <= datetime.now(timezone.utc))
+    _experience_require(view["source"] == "agent_observed" and view["environment"] != "unknown")
+    _experience_require(not note["report"].get("supersedes"))
+    if "observed_at" in view:
+        _experience_require(started <= datetime.fromisoformat(view["observed_at"]) <= created)
+    # The passing observation describes the fix. A surprising pre-fix
+    # observation must not be mistaken for that final passing result.
+    subject = set(_experience_terms(" ".join(data.get(k, "") for k in ("title", "symptom", "basis", "rule"))))
+    target = set(_experience_terms(view["target"] + " " + view["action"]))
+    expected = set(_experience_terms(data.get("expected", data.get("basis", data.get("rule", "")))))
+    outcome = set(_experience_terms(view["expected"] + " " + view["observed"]))
+    _experience_require(subject & target and expected & (outcome if data["reason"] == "unexpected" else outcome | target))
+    if data["reason"] != "repeat":
+        return row
+    # Separate failed observations must precede the passing check. Replayed
+    # copies of one observation cannot establish recurrence.
+    prior = [data["first"], data["second"]]
+    _experience_require(all(r.startswith("note:") and r != ref for r in prior))
+    previous = [snap.snapshot(r) for r in prior]
+    results = snap.resolve_many(previous + [row])
+    _experience_require(results[-1]["next"] == "check_environment")
+    events = set()
+    for old, item in zip(prior, results):
+        report = snap.notes.notes[old[5:]]
+        v = item["view"]
+        _experience_require(v["result"] == "failed" and v["source"] == "agent_observed"
+                            and v["target"] == view["target"] and v["action"] == view["action"]
+                            and set(v["paths"]) == set(paths) and not report["report"].get("supersedes")
+                            and datetime.fromisoformat(report["created_at"]) < created)
+        _experience_require(set(_experience_terms(data.get("cause", data.get("basis", ""))))
+                            & set(_experience_terms(v["observed"])))
+        events.add(tuple(v.get(k) for k in ("observed", "observed_at", "evidence_ref")))
+    _experience_require(len(events) == 2)
+    return [*previous, row]
+
+
+def _experience_candidate(root, data):
+    kind, reason = data["kind"], data["reason"]
+    reasons = dict(repeat=("first", "second"), choice=("alternative", "basis"),
+                   unexpected=("expected", "observed"), prevention=("risk", "prevented"))
+    fields = dict(lesson=("symptom", "cause", "rule", "verify", "tags"),
+                  decision=("id", "source", "basis", "alternative", "revisit"))
+    common = {"kind", "title", "reason", "started", "ref", "reusable"}
+    required = common.union(fields[kind], reasons[reason])
+    _experience_require(data.keys() == required | {"paths", "unresolved"})
+    from omc_verification import sensitive
+    _experience_require(all(not sensitive(data[name]) for name in required))
+    for name in required:
+        _experience_require(_experience_clean(data[name]) == data[name] and not data[name].startswith(("#", "```", "~~~")))
+    a, b = reasons[reason]
+    _experience_require(_experience_normalize(data[a]) and _experience_normalize(data[b]) and _experience_normalize(data[a]) != _experience_normalize(data[b]))
+    _experience_require(reason != "choice" or kind == "decision")
+    paths = _experience_scope(root, data["paths"])
+    _experience_require(paths and paths == sorted(data["paths"]))
+    files = {p: _fingerprint(root, p) for p in paths}
+    proof = _experience_evidence(root, data, paths)
+    draft = {k: data[k] for k in fields[kind]}
+    draft["title"] = data["title"]
+    if kind == "decision":
+        _decision_path(_decision_folder(root), data["id"])
+        draft = dict(id=data["id"], title=data["title"], source=data["source"], path=paths,
+                     reason=" / ".join(data[k] for k in ("basis", "alternative", "reusable", "revisit")))
+        _experience_require(not _unsafe_decision_text(draft["reason"]))
+        identity = [paths, _experience_normalize(data["basis"])]
+    else:
+        _experience_require(_slug(data["title"]))
+        # Confirm the existing Markdown parser can round-trip every supplied field.
+        parsed = _checked_lesson_fields(_TEMPLATE.format(date="preview", **draft))
+        _experience_require(all(parsed[k] == v for k, v in draft.items()))
+        identity = [_experience_normalize(data["symptom"]), _experience_normalize(data["rule"])]
+    return draft, _record_digest([str(root), kind, identity]), files, proof
+
+
+def _experience_external(path, foreign):
+    """Isolate dated research journals only outside OMC decision lineages."""
+    if not re.match(r"^\d{4}-?\d{2}-?\d{2}", path.name):
+        return False
+    raw = _read_lesson_body(path)
+    if not raw:
+        return False
+    data = json.loads(raw, object_pairs_hook=_unique_fields)
+    if not isinstance(data, dict) or data.keys() & {"files", "id", "title", "reason", "created_at", "replacement"}:
+        return False
+    if not isinstance(data.get("recorded_at"), str):
+        return False
+    journal = isinstance(data.get("decision"), str) and (
+        isinstance(data.get("references"), list) or {"form_path", "form_sha256", "user_basis"} <= data.keys())
+    amendment = {"supersedes_interpretation_of", "current_recommended_candidate", "execution_authorized"} <= data.keys()
+    if not journal and not amendment:
+        return False
+    foreign[path] = raw
+    return True
+
+
+def _experience_inventory(root):
+    lessons = _experience_lesson_inventory(root)
+    folder = _decision_folder(root)
+    issues = Counter()
+    foreign = {}
+    active = _decision_inventory(folder, issues, foreign=foreign)
+    _experience_require(not issues)
+    for path, record in active.items():
+        if _retraction(path).exists():
+            raise ValueError("decision changed")
+    records = {}
+    for path in sorted(folder.glob("*.json")):
+        if path.name.endswith(".retracted.json") or path in foreign:
+            continue
+        record = _decision_record(path)
+        records[path] = (record, decision_snapshot(root, record["id"]))
+    return lessons, records, foreign
+
+
+def _experience_duplicate(data, inventory_data, exclude=None):
+    lessons, records, foreign = inventory_data
+    similar = _experience_similar
+    for path, raw in foreign.items():
+        _experience_require(path.stem != data.get("id") and not _retraction(path).exists())
+        _experience_require(not any(name in raw for name in data["paths"]))
+        text = _experience_normalize(raw)
+        _experience_require(not any(_experience_normalize(data[k]) in text
+                                    for k in ("title", "symptom", "basis") if k in data))
+    for path, (_, fields, retired) in lessons.items():
+        if path == exclude:
+            continue
+        if similar(data["title"], fields["title"]):
+            return True
+        if data["kind"] == "lesson":
+            matches = sum(similar(data[k], fields[k]) for k in ("symptom", "cause", "rule"))
+            if matches >= 2 or (matches and (retired or not fields["cause"])):
+                return True
+        elif similar(data["basis"], fields["rule"]):
+            return True
+    for path, (row, _) in records.items():
+        if path == exclude:
+            continue
+        if row["id"] == data.get("id") or similar(row["title"], data["title"]):
+            return True
+        if set(row["files"]).intersection(data["paths"]):
+            basis = row["reason"].split(" / ")[0]
+            if similar(basis, data.get("basis", data.get("rule"))):
+                return True
+            subject = set(_experience_terms(row["title"] + " " + basis))
+            if subject & set(_experience_terms(data["title"] + " " + data.get("symptom", ""))):
+                return True
+    return False
+
+
+def _experience_publish(root, data, draft, files):
+    if data["kind"] == "decision":
+        path = _decision_path(_decision_folder(root), draft["id"])
+        _decision(root, argparse.Namespace(action="add", **draft))
+        record = _decision_record(path)
+        _experience_require(record["files"] == files and all(record[k] == draft[k] for k in ("id", "source", "title", "reason")))
+    else:
+        path = _lesson_path(root, draft["title"])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            _experience_require(cmd_add(root, argparse.Namespace(interactive=False, **draft)) == 0)
+        fields = _checked_lesson_fields(_safe_lesson(path))
+        _experience_require(all(fields[k] == v for k, v in draft.items()))
+    _experience_require(not _retraction(path).exists())
+    return path
+
+
+def _experience_proposal_check(root, args, data):
+    draft, key, files, proof = _experience_candidate(root, data)
+    memo = _experience_selected_wip(root, args.wip) if args.wip else {}
+    work_id = getattr(args, "work_id", None)
+    if work_id:
+        import omc_context_save as w
+        _experience_require(w._valid_ids([work_id]))
+        if not args.wip and w._wip_path(root).exists():
+            saved = _experience_selected_wip(root, "latest")
+            if saved.get("proposed_work_id") == work_id:
+                memo = saved
+    contents = _experience_inventory(root)
+    if _experience_duplicate(data, contents) or memo.get("proposed_key") == key:
+        _experience_require(args.approve is None)
+        return dict(version=1, status="duplicate")
+    records = [[(p.name, value) for p, value in group.items()] for group in contents]
+    stamp = _record_digest([key, data, draft, files, proof, records, memo, work_id])
+    if args.approve is None:
+        return dict(version=1, status="candidate", digest=stamp, proposed_key=key, external_count=len(contents[2]))
+    _experience_require(stamp == args.approve)
+    return draft, key, files, proof
+
+
+def _experience_propose(root, args, data):
+    preview = _experience_proposal_check(root, args, data)
+    if args.approve is None:
+        return preview
+    # Never create a state directory on preview or on a stale approval.
+    from omc_state import _lock_path, _omc_lock
+    lock = _lock_path(root)
+    _experience_require(lock.resolve() == lock and not lock.is_symlink())
+    with _omc_lock(root):
+        approved = _experience_proposal_check(root, args, data)
+        _experience_require(approved == preview)
+        return _experience_commit(root, data, approved)
+
+
+def _experience_commit(root, data, approved):
+    draft, key, files, proof = approved
+    try:
+        path = _experience_publish(root, data, draft, files)
+        _experience_require(not _experience_duplicate(data, _experience_inventory(root), exclude=path))
+        _experience_require(_experience_candidate(root, data) == (draft, key, files, proof))
+    except Exception:
+        return dict(version=1, status="review", review_required=True)
+    return dict(version=1, status="saved")
+
+
+def _experience_metrics(rows):
+    """Only aggregate explicit task observations, never infer use from retrieval."""
+    _experience_require(isinstance(rows, list))
+    totals = Counter()
+    pairs = {"irrelevant": "shown", "bad_reuse": "reused", "unnecessary": "proposed",
+             "duplicate": "saved", "reused": "queried"}
+    for row in rows:
+        _experience_require(isinstance(row, dict))
+        for key, denominator in pairs.items():
+            if key not in row or denominator not in row:
+                continue
+            a, b = row[key], row[denominator]
+            _experience_require(isinstance(a, int) and isinstance(b, int) and 0 <= a <= b)
+            totals[key] += a
+            totals[key + "_base"] += b
+    return dict(version=1, status="measured", counts=totals,
+                **{k + "_rate": totals[k] / totals[k + "_base"] if totals[k + "_base"] else None
+                   for k in pairs})
+
+
+def _experience_command(root, args):
+    if args.cmd == "experience-metrics":
+        return _experience_metrics(json.load(sys.stdin, object_pairs_hook=_unique_fields))
+    if args.cmd == "recall":
+        return _experience_recall(root, args)
+    return _experience_propose(root, args, json.load(sys.stdin, object_pairs_hook=_unique_fields))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="OMC Compound Engineering 교훈 관리")
     ap.add_argument("--target", type=Path, default=Path.cwd())
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     _decision_parser(sub)
+    recall = sub.add_parser("recall")
+    recall.add_argument("--task", required=True, choices=("bug", "design", "review", "resume"))
+    recall.add_argument("--path", action="append", default=[])
+    recall.add_argument("--query", default="")
+    recall.add_argument("--inspect")
+    recall.add_argument("--wip", choices=("latest", "previous"))
+    propose = sub.add_parser("propose", help="Read a candidate JSON object from stdin")
+    sub.add_parser("experience-metrics", help="Offline totals from an explicit JSON array on stdin")
+    propose.add_argument("--work-id")
+    propose.add_argument("--approve", metavar="DIGEST")
+    propose.add_argument("--wip", choices=("latest", "previous"))
     p_add = sub.add_parser("add", help="교훈 추가")
     p_add.add_argument("--title", default="", help="교훈 제목")
     p_add.add_argument("--symptom", default="", help="증상")
@@ -1136,6 +1672,18 @@ def main() -> int:
     p_recent.add_argument("--n", type=int, default=5)
 
     args = ap.parse_args()
+    if args.cmd in ("recall", "propose", "experience-metrics"):
+        try:
+            root = args.target.resolve(strict=True)
+            if not root.is_dir():
+                raise ValueError
+            result = _experience_command(root, args)
+        except Exception:
+            # CLI trust boundary: never echo raw evidence, paths or broken optional imports.
+            result = dict(version=1, status="blocked" if args.cmd == "propose" else "unavailable",
+                          matches=[], review_required=True)
+        print(json.dumps(result, ensure_ascii=False))
+        return int(result["status"] in ("incomplete", "unavailable", "blocked", "review"))
     if getattr(args, "report", False):
         report = _decision_report(args.target, args)
         print(json.dumps(report))

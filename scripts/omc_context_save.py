@@ -281,6 +281,8 @@ def cmd_save(
     failed_approaches: str = "",
     decision_ids: list[str] | None = None,
     verification_refs: list[str] | None = None,
+    proposed_key: str | None = None,
+    work_id: str | None = None,
 ) -> int:
     wip = _wip_path(root)
 
@@ -303,6 +305,14 @@ def cmd_save(
         "remaining": remaining,
         "failed_approaches": failed_approaches,
     }
+    if work_id is not None:
+        if not proposed_key or not _valid_ids([work_id]):
+            return 1
+        payload["proposed_work_id"] = work_id
+    if proposed_key is not None:
+        if not re.fullmatch("[0-9a-f]{64}", proposed_key):
+            return 1
+        payload["proposed_key"] = proposed_key
     if decision_ids:
         if not _valid_ids(decision_ids):
             print("[WIP] 결정 ID 형식 확인 필요", file=sys.stderr)
@@ -582,6 +592,8 @@ def main() -> None:
     p_save.add_argument("--decision-id", action="append", help="장기 결정 ID (반복 가능)")
     p_save.add_argument("--verification-ref", action="append", metavar="REF",
                         help="검증 기록 연결 (note:ID 또는 pipeline:SESSION:CHECK, 중복 제외 최대 3개, 기본값은 연결 없음)")
+    p_save.add_argument("--work-id", help="제안 키에 연결한 기존 작업 ID")
+    p_save.add_argument("--proposed-key", help="같은 작업의 경험 제안 키")
     p_save.add_argument("--remaining", default="", help="남은 작업")
     p_save.add_argument("--failed", default="", help="실패한 접근 방법")
 
@@ -598,6 +610,8 @@ def main() -> None:
             decisions=args.decisions,
             decision_ids=args.decision_id,
             verification_refs=args.verification_ref,
+            proposed_key=args.proposed_key,
+            work_id=args.work_id,
             remaining=args.remaining,
             failed_approaches=args.failed,
         ))
