@@ -33,6 +33,58 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check public Agensi paths
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -I -B - <<'PY'
+          import os
+          import subprocess
+
+          PUBLIC = frozenset(("agensi/" + x).encode() for x in (
+              ".gitignore", "build_commit_guard.py", "commit-guard/SKILL.md",
+              "listing/english.md", "listing/logo.png", "listing/demo.mp4",
+              "listing/01-mismatch.png", "listing/02-match.png", "listing/03-unknown.png",
+          ))
+
+          def git(*args):
+              return subprocess.check_output(["git", "--no-replace-objects", *args])
+
+          def validate(record):
+              info, path = record.split(b"\t", 1)
+              mode, oid = info.split()[:2]
+              if (path.lower().split(b"/")[0] == b"agensi" and
+                                    (path not in PUBLIC or mode != b"100644")):
+                  raise SystemExit("Agensi publication guard: private content or unapproved path")
+
+          def check_index():
+              for record in git("ls-files", "-s", "-z").split(b"\0"):
+                  if record:
+                      validate(record)
+
+          def history(tip, base):
+              # Inspect intermediate revisions too, including merge-only additions.
+              args = [tip]
+              if base and base.strip("0") and subprocess.run(
+                  ["git","cat-file","-e",base+"^{commit}"],stderr=subprocess.DEVNULL
+              ).returncode == 0:
+                  args.append("^"+base)
+              git("rev-parse","--verify",tip+"^{commit}")
+              raw = git("log","--full-history","-m","--root","--raw","--no-abbrev",
+                        "--no-renames","--format=","-z",*args,"--")
+              fields = iter(raw.split(b"\0"))
+              for meta in fields:
+                  if not meta.strip():
+                      continue
+                  _, mode, _, oid, status = meta.split()
+                  path = next(fields)
+                  if status != b"D":
+                      validate(mode+b" "+oid+b"\t"+path)
+
+          check_index()
+          history("HEAD", os.getenv("BEFORE"))
+          PY
+
       - name: Check OMC deployment inventory
         run: python3 -B scripts/omc_source_hash.py
 
