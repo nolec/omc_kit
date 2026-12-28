@@ -1032,7 +1032,7 @@ def _run_codex_headless(
 ) -> int:
     if sandbox_mode not in {"workspace-write", "read-only"}:
         raise ValueError(f"unsupported Codex sandbox mode: {sandbox_mode}")
-    if sandbox_mode == "read-only":
+    if strict_workspace or sandbox_mode == "read-only":
         # Other provider CLIs do not expose an equivalent confinement contract.
         allow_fallback = False
     preflight_ok, preflight_reason = _codex_headless_preflight()
