@@ -738,18 +738,69 @@ def _fingerprint(root: Path, name: str) -> str:
         return digest.hexdigest()
 
 
-def _decision_record(path: Path) -> dict:
-    record = json.loads(_read_lesson_body(path) or "null")
-    if (not isinstance(record, dict) or record.get("id") != path.stem
-            or not all(isinstance(record.get(k), str) and record[k].strip()
-                       for k in ("title", "source", "reason", "created_at"))
-            or not isinstance(record.get("files"), dict) or not record["files"]):
-        raise ValueError(f"결정 기록 확인 필요: {path.name}")
+class _DecisionIssue(ValueError):
+    """Stable category without untrusted record contents."""
+
+
+def _unique_fields(pairs):
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise _DecisionIssue("malformed")
+    return record
+
+
+def _decision_json(path, fields):
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, encoding="utf-8", opener=opener) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise _DecisionIssue("unreadable")
+        record = json.load(stream, object_pairs_hook=_unique_fields)
+    if not isinstance(record, dict) or record.keys() - fields:
+        raise _DecisionIssue("unsupported")
+    if record.keys() != fields:
+        raise _DecisionIssue("malformed")
+    for name in fields - {"files", "replacement"}:
+        value = record[name]
+        if not isinstance(value, str) or not value.strip():
+            raise _DecisionIssue("malformed")
+        value.encode("utf-8")
+    timestamp = record.get("created_at", record.get("retracted_at"))
+    if datetime.fromisoformat(timestamp).tzinfo is None:
+        raise _DecisionIssue("malformed")
+    return record
+
+
+def _unsafe_decision_text(text):
+    # Inspect spaced and joined lines. Never normalize the saved digest input.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return any(_unsafe_lesson(line) for line in lines) or (
+        len(lines) > 1 and (_unsafe_lesson(" ".join(lines)) or _unsafe_lesson("".join(lines))))
+
+
+def decision_reference_safe(key: str) -> bool:
+    """Only expose identifiers after the same check used by decision lookup."""
+    return not _unsafe_lesson(key)
+
+
+def _decision_record(path: Path, *, for_retraction=False) -> dict:
+    record = _decision_json(path, {"id", "title", "reason", "source", "created_at", "files"})
+    if (_decision_path(path.parent, record["id"]) != path
+            or not isinstance(record["files"], dict) or not record["files"]):
+        raise _DecisionIssue("malformed")
     for name, digest in record["files"].items():
+        name.encode("utf-8")
         if (_scope_name(name) != name or not isinstance(digest, str)
-                or not re.fullmatch("[0-9a-f]{64}", digest)):
-            raise ValueError(f"결정 범위 확인 필요: {path.name}")
-    return {k: record[k] for k in ("id", "title", "source", "reason", "created_at", "files")}
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise _DecisionIssue("malformed")
+    if not for_retraction and (
+            _unsafe_decision_text(record["reason"])
+            or not decision_reference_safe(record["id"])
+            or any(_unsafe_lesson(record[k]) for k in ("title", "source", "created_at"))
+            or any(_unsafe_lesson(name) for name in record["files"])):
+        raise _DecisionIssue("blocked")
+    return record
 
 
 def _decision_view(root: Path, record: dict, cache: dict | None = None) -> dict:
@@ -782,14 +833,12 @@ def _decision_folder(root: Path) -> Path:
 
 
 def _decision_marker(path: Path) -> dict:
-    info = _read_retraction(_retraction(path))
-    if (not info["reason"].strip() or "replacement" not in info
-            or not isinstance(info.get("retracted_at"), str)
-            or datetime.fromisoformat(info["retracted_at"]).tzinfo is None):
-        raise ValueError("철회 기록 확인 필요")
+    info = _decision_json(_retraction(path), {"reason", "replacement", "retracted_at"})
     key = info["replacement"]
     if key is not None and _decision_path(path.parent, key) == path:
-        raise ValueError("자기 자신으로 대체할 수 없습니다.")
+        raise _DecisionIssue("malformed")
+    if _unsafe_decision_text(info["reason"]) or (key and not decision_reference_safe(key)):
+        raise _DecisionIssue("blocked")
     return info
 
 
@@ -880,57 +929,125 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def _rank_decisions(root, args, matches):
+    scores = dict.fromkeys(matches, 0.0)
+    if args.query.strip():
+        docs = [(p, " ".join([r["title"], r["reason"], _decision_terms(" ".join(r["files"]), paths=True)]))
+                for p, r in matches.items()]
+        scores = {p: score for score, p, _ in _bm25_scores(_decision_terms(args.query), docs)
+                  if score > 0}
+    cache = {}
+    views = {p: _decision_view(root, matches[p], cache) for p in scores}
+    # Prioritize matched query terms, then freshness, then BM25.
+    # Path-only searches have equal coverage.
+    coverage = {}
+    if args.query.strip():
+        terms = set(_tokenize(_decision_terms(args.query)))
+        coverage = {p: len(terms.intersection(_tokenize(text))) for p, text in docs}
+    priority = {"current": 0, "stale": 1, "unverified": 2}
+    ranked = sorted(scores, key=lambda p: (-coverage.get(p, 0),
+                    priority[views[p]["status"]], -scores[p], p.name))
+    return [views[p] for p in ranked[:args.top]]
+
+
+def _decision_inventory(folder, issues, diagnostics=None):
+    """Inspect both sides of each retraction without exporting filenames or prose."""
+    try:
+        entries = list(folder.iterdir())
+    except FileNotFoundError:
+        return {}
+    suffix = ".retracted.json"
+    bodies = {p for p in entries if p.name.endswith(".json") and not p.name.endswith(".json" + suffix)}
+    markers = {p.with_name(p.name[:-len(suffix)]) for p in entries
+               if p.name.endswith(".json" + suffix)}
+    def note(category, path):
+        issues[category] += 1
+        if diagnostics is not None:
+            diagnostics.append(category if _unsafe_lesson(path.name) else path.name)
+
+    for orphan in sorted(markers - bodies):
+        note("orphan", _retraction(orphan))
+    active, successors = {}, {}
+    for path in sorted(bodies):
+        candidate = path
+        try:
+            record = _decision_record(path)
+            if path in markers or os.path.lexists(_retraction(path)):
+                candidate = _retraction(path)
+                target = _decision_marker(path)["replacement"]
+                if target:
+                    successor = _decision_path(folder, target)
+                    if successor not in bodies:
+                        note("missing", candidate)
+                    else:
+                        successors[path] = successor
+                continue
+            active[path] = record
+        except _DecisionIssue as exc:
+            note(str(exc), candidate)
+        except OSError:
+            note("unreadable", candidate)
+        except (ValueError, RuntimeError, OverflowError):
+            note("malformed", candidate)
+
+    # Each record has at most one successor. Count each cycle once.
+    visited = set()
+    for node in successors:
+        chain = set()
+        while node in successors and node not in visited:
+            if node in chain:
+                note("cycle", _retraction(node))
+                break
+            chain.add(node)
+            node = successors[node]
+        visited.update(chain)
+    return active
+
+
+def _search_decisions(root, args, issues, diagnostics=None):
+    if not args.path and not args.query.strip():
+        raise ValueError("검색어나 --path가 필요합니다.")
+    scope = _scope_name(args.path) if args.path else None
+    active = _decision_inventory(_decision_folder(root), issues, diagnostics)
+    counts = Counter(name for r in active.values() for name in r["files"])
+    matches = {p: r for p, r in active.items() if not scope or scope in r["files"]}
+    return _rank_decisions(root, args, matches), counts
+
+
+def _decision_report(root, args):
+    result = dict(status="unavailable", review_required=True, matches=[], issues={})
+    issues = Counter()
+    try:
+        hits, counts = _search_decisions(root.resolve(strict=True), args, issues)
+    except (OSError, ValueError, RuntimeError):
+        return result
+    result["issues"] = dict(issues)
+    result["status"] = "incomplete" if issues else "found" if hits else "no_match"
+    result["matches"] = [
+        dict(id=v["id"], status=v["status"],
+             shared_scope=any(counts[name] > 1 for name in v["paths"]))
+        for v in hits
+    ]
+    return result
+
+
 def _decision(root: Path, args, invalid_records: list[str] | None = None) -> dict | list:
     if args.action == "show":
         return decision_details(root, args.id)
-    folder = _decision_folder(root)
     if args.action == "search":
-        if not args.path and not args.query.strip():
-            raise ValueError("검색어나 --path가 필요합니다.")
-        scope = _scope_name(args.path) if args.path else None
-        matches = {}
-        for path in sorted(folder.glob("*.json")):
-            if path.name.endswith(".retracted.json"):
-                continue
-            marker = _retraction(path)
-            candidate = marker if os.path.lexists(marker) else path
-            try:
-                _decision_path(folder, path.stem)
-                if candidate == marker:
-                    _decision_marker(path)
-                    continue
-                record = _decision_record(path)
-            except (OSError, ValueError, RuntimeError):
-                if invalid_records is None:
-                    raise
-                invalid_records.append(candidate.name)
-                continue
-            if not scope or scope in record["files"]:
-                matches[path] = record
-        scores = dict.fromkeys(matches, 0.0)
-        if args.query.strip():
-            docs = [(p, " ".join([r["title"], r["reason"], _decision_terms(" ".join(r["files"]), paths=True)]))
-                    for p, r in matches.items()]
-            scores = {p: score for score, p, _ in _bm25_scores(_decision_terms(args.query), docs)
-                      if score > 0}
-        cache = {}
-        views = {p: _decision_view(root, matches[p], cache) for p in scores}
-        # Prioritize matched query terms, then freshness, then BM25.
-        # Path-only searches have equal coverage.
-        coverage = {}
-        if args.query.strip():
-            terms = set(_tokenize(_decision_terms(args.query)))
-            coverage = {p: len(terms.intersection(_tokenize(text))) for p, text in docs}
-        priority = {"current": 0, "stale": 1, "unverified": 2}
-        ranked = sorted(scores, key=lambda p: (-coverage.get(p, 0),
-                        priority[views[p]["status"]], -scores[p], p.name))
+        issues = Counter()
+        hits, _ = _search_decisions(root, args, issues, invalid_records)
+        if issues and invalid_records is None:
+            raise ValueError("조회 불완전")
         return [dict(id=v["id"], title=_short(v["title"], 100),
-                     source=_short(v["source"], 150), status=v["status"])
-                for v in (views[p] for p in ranked[:args.top])]
+                     source=_short(v["source"], 150), status=v["status"]) for v in hits]
 
+    folder = _decision_folder(root)
     path = _decision_path(folder, args.id)
     marker = _retraction(path)
     if args.action == "add":
+        if not decision_reference_safe(args.id):
+            raise _DecisionIssue("blocked")
         if not all(v.strip() for v in (args.title, args.reason, args.source)):
             raise ValueError("결정, 이유, 출처가 필요합니다.")
         if os.path.lexists(marker):
@@ -943,13 +1060,15 @@ def _decision(root: Path, args, invalid_records: list[str] | None = None) -> dic
         _publish_json(path, record)
         return {"id": args.id}
 
-    _decision_record(path)
+    _decision_record(path, for_retraction=True)
     if args.replacement is not None:
         target = _decision_path(folder, args.replacement)
         if target == path or os.path.lexists(_retraction(target)):
             raise ValueError("활성 상태인 다른 결정을 지정하세요.")
         if _decision_view(root, _decision_record(target))["status"] != "current":
             raise ValueError("대체 결정의 코드 범위를 다시 확인하세요.")
+    if _unsafe_decision_text(args.reason):
+        raise _DecisionIssue("blocked")
     _protect_decision_files(folder)
     _publish_retraction(path, args.reason, args.replacement)
     _warn_shared_retraction(root, path)
@@ -972,6 +1091,7 @@ def _decision_parser(sub) -> None:
     search = actions.add_parser("search")
     search.add_argument("query", nargs="?", default="")
     search.add_argument("--path")
+    search.add_argument("--report", action="store_true", help="원문 없는 검색 완전성 및 재검토 보고서")
     search.add_argument("--top", type=int, choices=range(1, 11), default=3)
 
 
@@ -1016,6 +1136,10 @@ def main() -> int:
     p_recent.add_argument("--n", type=int, default=5)
 
     args = ap.parse_args()
+    if getattr(args, "report", False):
+        report = _decision_report(args.target, args)
+        print(json.dumps(report))
+        return int(report["status"] in {"incomplete", "unavailable"})
     root = args.target.resolve()
 
     if args.cmd == "decision":

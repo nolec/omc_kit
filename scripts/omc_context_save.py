@@ -313,7 +313,10 @@ def cmd_save(
         for key in payload["decision_ids"]:
             try:
                 with _optional_import():
-                    from omc_lesson import decision_snapshot
+                    from omc_lesson import decision_snapshot, decision_reference_safe
+                if not decision_reference_safe(key):
+                    print("[WIP] 민감한 결정 ID를 저장할 수 없습니다.", file=sys.stderr)
+                    return 1
                 digests[key], retractions[key] = decision_snapshot(root.resolve(), key)
             except (ImportError, OSError, ValueError, RuntimeError, TypeError):
                 digests[key] = None
@@ -498,6 +501,7 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
     if not isinstance(ids, list):
         print("참조 결정 목록: unverified")
     elif ids:
+        print("참조 결정은 참고용입니다. current는 파일 일치만 의미합니다. 적용 조건과 현재 승인을 별도로 확인하세요.")
         cache = {}
         legacy = "decision_digests" not in data
         digests = data.get("decision_digests")
@@ -508,7 +512,10 @@ def cmd_restore(root: Path, *, previous: bool = False) -> int:
                 continue
             try:
                 with _optional_import():
-                    from omc_lesson import decision_details
+                    from omc_lesson import decision_details, decision_reference_safe
+                if not decision_reference_safe(key):
+                    print(f"참조 결정 #{index}: unverified")
+                    continue
                 digest = digests.get(key) if isinstance(digests, dict) else None
                 if not legacy and not _valid_digest(digest):
                     print(f"참조 결정 {key}: unverified (저장 당시 확인 불가)")
