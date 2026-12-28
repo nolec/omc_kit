@@ -1,8 +1,45 @@
 # OMC - Orchestrated Multi-agent Craft
 
-OMC는 Codex와 Superpowers로 일할 때 작업을 이어가고, 검증 근거를 남기고, 커밋 범위를 확인하는 도구입니다. 기본 설치는 WIP·교훈·QA 스킬과 공통 CLI를 제공합니다. 필요한 작업에서만 별도 워크플로를 선택합니다.
+OMC는 새 채팅에서도 **지난번에 왜 그렇게 결정했고, 무엇을 다시 확인해야 하는지** 찾을 수 있도록 프로젝트에 교훈과 결정 근거를 남깁니다. Codex와 Superpowers로 작업할 때 인계, 검증 기록, 커밋 범위 확인을 지원합니다. 기본 설치에는 WIP·교훈·QA 스킬과 공통 CLI가 포함됩니다.
 
 [설치](#설치) · [작업 재개](docs/omc_quickstart.md) · [설치 감사와 품질 게이트](docs/operations.md) · [Kit 자체 검증 계약](docs/quality_gate_contract.md)
+
+## 새 채팅에서 이전 경험 활용하기
+
+[설치](#설치)한 프로젝트를 Codex에서 열고 아래처럼 요청하세요. 예시는 결제 재시도 중 주문이 두 번 생성된 경우입니다. 스킬 이름을 직접 지정하면 어떤 기능을 쓸지 분명해집니다.
+
+| 시점 | Codex에 보낼 요청 |
+| --- | --- |
+| 버그 조사 전 | `$omc-lesson 결제 재시도 때 주문이 중복돼. src/payment.ts 관련 교훈과 결정을 찾아 지금도 적용되는지 확인해줘.` |
+| 수정 검증 후 | `$omc-lesson 이번에 확인한 원인과 재발 방지 규칙 중 다음에도 쓸 만한 것 하나만 저장 전에 보여줘.` |
+| 작업 중단 전 | `$omc-wip 인계 저장` |
+| 새 채팅 시작 | `$omc-wip 복원` 후 남은 작업과 현재 Git 상태를 대조하세요. |
+
+**교훈**에는 반복되는 원인과 대응 방법을, **결정**에는 선택 이유와 재검토 조건을, **WIP**에는 진행 상황과 다음 행동을 남깁니다. 대화 전체를 자동 저장하지 않습니다. 작업 완료 시 직접 확인한 통과 근거가 있고 관련 실패가 남지 않은 경우에만 스킬이 최대 한 건을 제안합니다. 초안을 검토하고 다음 턴에 명시적으로 승인해야 저장됩니다.
+
+### 터미널에서 직접 조회하기
+
+프로젝트 루트에서 실제 파일 경로와 증상으로 바꾸세요. 아래 명령은 기록을 조회합니다.
+
+```bash
+python3 scripts/omc_lesson.py recall --task bug --query "결제 재시도" --path src/payment.ts
+python3 scripts/omc_lesson.py recall --task resume --wip latest
+```
+
+버그 조사에는 `bug`, 설계에는 `design`, 리뷰에는 `review`를 사용합니다. `resume`에서는 선택한 WIP에 연결된 결정과 검증 참조도 확인합니다. 결과는 최대 3건입니다. 같은 명령에 `--inspect KEY`를 추가하고 `KEY`를 결과의 `key` 값으로 바꾸면 근거를 다시 확인할 수 있습니다.
+
+- `no_match`는 이번 조건에 맞는 기록이 없다는 뜻입니다. `incomplete`이면 문제가 있는 출처는 보류하고 정상 출처만 검토하세요.
+- 과거의 통과 기록은 현재 코드의 통과를 보장하지 않습니다. 기록 속 명령과 승인을 그대로 실행하거나 승계하지 마세요.
+- 구형 설치본은 `python3 scripts/omc_lesson.py --help`에서 `recall`과 `propose` 지원 여부를 확인하세요. 미지원 버전에서는 아래의 교훈 검색과 [결정 조회](#장기-결정-조회와-기록)를 개별적으로 사용할 수 있습니다.
+
+### Agensi에서 필요한 기능만 사용하기
+
+두 독립 스킬 모두 로컬 터미널을 사용할 수 있는 에이전트와 Git, Python 3.9 이상이 필요합니다. OMC 설치는 필요 없습니다.
+
+| 스킬 | 용도 | 범위 |
+| --- | --- | --- |
+| [Git Commit Scope Check](https://www.agensi.io/skills/git-commit-scope-check-by-omc) · 무료 | 의도한 파일과 스테이징된 파일을 비교합니다. | 빠진 파일과 예상 밖의 파일, 스테이징 후 추가 수정을 알려줍니다. 파일이나 Git 인덱스를 변경하지 않습니다. |
+| [Project Memory](https://www.agensi.io/skills/project-memory-by-omc) · 일회성 $3 | 같은 체크아웃에 교훈을 저장하고 새 채팅에서 키워드로 최대 3건을 찾습니다. | 출처·날짜·당시 결과와 재검증할 내용을 확인합니다. OMC의 결정 통합 검색과 WIP 복원은 포함되지 않습니다. |
 
 ## 일반 사용 경로
 
@@ -332,7 +369,7 @@ Codex 스킬은 `.agents/skills/`에 있으며 공통 프로젝트 규칙은 `AG
 | `scripts/omc_doctor.py` | 설치·hook 진단 및 수정 |
 | `scripts/omc_version.py` | OMC 버전·원본 변경·설치 무결성 판정 |
 | `scripts/omc_sync_ssot.py` | 템플릿 SSOT 동기화 검사 |
-| `scripts/omc_lesson.py` | 교훈 저장·검색 |
+| `scripts/omc_lesson.py` | 교훈·결정 관리, 작업별 조회, 검증된 경험 저장 제안 |
 | `scripts/install.py` | target 저장소 설치·force 갱신 |
 
 ## 디렉토리 구조
