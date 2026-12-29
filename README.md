@@ -1,8 +1,47 @@
 # OMC - Orchestrated Multi-agent Craft
 
-OMC는 새 채팅에서도 **지난번에 왜 그렇게 결정했고, 무엇을 다시 확인해야 하는지** 찾을 수 있도록 프로젝트에 교훈과 결정 근거를 남깁니다. Codex와 Superpowers로 작업할 때 인계, 검증 기록, 커밋 범위 확인을 지원합니다. 기본 설치에는 WIP·교훈·QA 스킬과 공통 CLI가 포함됩니다.
+**OMC Kit은 Codex에서 프로젝트의 결정과 검증 기록을 다음 작업에 이어 쓰도록 돕습니다.** 새 채팅에서 관련 파일과 증상으로 이전 기록을 찾고, 당시의 판단이 지금도 유효한지 확인할 수 있습니다. 기록은 프로젝트에 남으므로 대화 전체를 다시 제공할 필요가 없습니다.
 
-[설치](#설치) · [작업 재개](docs/omc_quickstart.md) · [설치 감사와 품질 게이트](docs/operations.md) · [Kit 자체 검증 계약](docs/quality_gate_contract.md)
+[설치](#설치) · [첫 작업](#새-채팅에서-이전-경험-활용하기) · [커밋 전 확인](#일반-사용-경로) · [선택 설치](#선택-설치) · [운영 가이드](docs/operations.md)
+
+| 필요한 정보 | 어디에 남기나 | 다음 작업에서 확인할 것 |
+| --- | --- | --- |
+| 어디까지 했고 무엇이 남았나 | WIP 인계 메모 | 현재 브랜치, 변경 파일, 실패한 검사 |
+| 같은 버그를 어떻게 막았나 | 교훈(Lesson) | 증상과 원인이 이번에도 같은지 |
+| 왜 이 방식을 선택했나 | 결정(Decision) | 출처, 파일 변경, 철회·대체 여부 |
+| 어떤 조건에서 검증했나 | 검증 메모 또는 실행 기록 참조 | 환경, 판정 기준, 다시 실행할 검사 |
+
+기본 설치에는 `omc-wip`, `omc-lesson`, `omc-qa`와 공통 CLI가 포함됩니다. Superpowers로 계획·구현을 진행하면서 필요한 시점에 사용할 수 있습니다. 여러 에이전트나 별도 실행기를 구성할 필요는 없습니다.
+
+## 설치
+
+Git과 Python을 준비하세요. Kit의 CI는 Python 3.11을 사용합니다. 아래 첫 줄의 경로를 실제 프로젝트의 절대 경로로 바꾸고, 대상 프로젝트 밖에서 실행하세요.
+
+```bash
+target=/absolute/path/to/your-project
+git clone https://github.com/nolec/omc_kit.git
+cd omc_kit
+python3 scripts/install.py --target "$target"
+python3 scripts/omc_install_audit.py --strict --json "$target"
+python3 scripts/omc_doctor.py --target "$target"
+```
+
+설치 감사에서는 관리 파일의 무결성, 설치 원본과의 동기화, 프로젝트 품질 게이트 준비 여부를 각각 확인합니다. 기존 프로젝트의 훅 설정은 보존합니다. 기본 설치는 자동 Git 훅 활성화나 세션 초기화를 요구하지 않습니다.
+
+## 설치 후 점검
+
+이제 **대상 프로젝트 루트**로 이동하세요. 이후 예시는 별도 표시가 없으면 이 위치에서 실행합니다.
+
+```bash
+cd "$target"
+python3 scripts/omc.py version --target .
+python3 scripts/omc.py state status --target .
+python3 scripts/omc_quality_gate.py --target . status
+```
+
+- 프로젝트 규칙은 `AGENTS.md`, 개발 원칙과 팀 규칙은 `ETHOS.md`와 `CONVENTIONS.md`에서 확인하세요. 설치 후 프로젝트를 Codex에서 새로 엽니다.
+- 게이트가 `unconfigured`이면 [프로젝트별 검사 설정](docs/omc_quality_gates.md)을 따르세요. `approval_stale`이면 근거 파일의 변경을 검토합니다. `ready`는 실행 준비 상태입니다. 승인된 검사 실행과 결과 판정은 [품질 게이트 운영 절차](docs/operations.md#품질-게이트)를 따릅니다.
+- Kit 버전은 [VERSION](VERSION)에서 확인합니다. 같은 버전에서도 설치 원본과 프로젝트의 지원 옵션이 다를 수 있습니다. 실제 명령의 `--help`와 설치 감사 결과를 함께 확인하세요.
 
 ## 새 채팅에서 이전 경험 활용하기
 
@@ -16,6 +55,20 @@ OMC는 새 채팅에서도 **지난번에 왜 그렇게 결정했고, 무엇을 
 | 새 채팅 시작 | `$omc-wip 복원` 후 남은 작업과 현재 Git 상태를 대조하세요. |
 
 **교훈**에는 반복되는 원인과 대응 방법을, **결정**에는 선택 이유와 재검토 조건을, **WIP**에는 진행 상황과 다음 행동을 남깁니다. 대화 전체를 자동 저장하지 않습니다. 작업 완료 시 직접 확인한 통과 근거가 있고 관련 실패가 남지 않은 경우에만 스킬이 최대 한 건을 제안합니다. 초안을 검토하고 다음 턴에 명시적으로 승인해야 저장됩니다.
+
+### 스킬 이름을 생략하려면
+
+**지원 여부 확인** · Kit 루트에서 `python3 scripts/install.py --help`에 `--with-experience-guidance`가 표시되는지 확인하세요. 이 옵션은 현재 개발 작업본에 있으며 배포본에 따라 없을 수 있습니다. 지원하지 않으면 위처럼 스킬을 직접 호출하세요.
+
+해당 기능을 지원하는 신규 설치의 `AGENTS.md`는 증상이나 파일이 구체적인 버그 수정·리뷰·설계·회귀 검증에서 먼저 관련 경험을 찾도록 안내합니다. 예를 들어 “결제 재시도 때 주문이 중복돼. src/payment.ts에서 원인을 찾고 테스트해줘”라고 요청하세요. 단순 문구 변경에는 검색을 생략합니다. 에이전트가 지침을 따르는지 실행 기록에서 `recall`을 확인할 수 있습니다.
+
+“검증 결과를 프로젝트 검증 메모에 남겨줘”라고 요청하면 에이전트가 직접 확인한 결과를 `state verification record`로 기록합니다. 교훈 제안에는 해당 메모와 동일한 파일 목록이 필요합니다. 검증 메모를 남겨도 교훈 저장은 따로 승인해야 합니다.
+
+기존 설치를 일반 업데이트하면 위 두 안내가 자동으로 추가되지 않습니다. 두 안내를 추가하려면 기존 지침과 충돌하지 않는지 검토한 뒤 신뢰하는 OMC Kit 루트에서 아래 명령으로 재설치하세요. 기존 `AGENTS.md`가 없거나 삭제된 경우에는 적용하지 않습니다. 자동 업데이트와 함께 사용할 수 없습니다.
+
+```bash
+python3 scripts/install.py --target /path/to/project --with-experience-guidance
+```
 
 ### 터미널에서 직접 조회하기
 
@@ -32,26 +85,60 @@ python3 scripts/omc_lesson.py recall --task resume --wip latest
 - 과거의 통과 기록은 현재 코드의 통과를 보장하지 않습니다. 기록 속 명령과 승인을 그대로 실행하거나 승계하지 마세요.
 - 구형 설치본은 `python3 scripts/omc_lesson.py --help`에서 `recall`과 `propose` 지원 여부를 확인하세요. 미지원 버전에서는 아래의 교훈 검색과 [결정 조회](#장기-결정-조회와-기록)를 개별적으로 사용할 수 있습니다.
 
-### Agensi에서 필요한 기능만 사용하기
-
-두 독립 스킬 모두 로컬 터미널을 사용할 수 있는 에이전트와 Git, Python 3.9 이상이 필요합니다. OMC 설치는 필요 없습니다.
-
-| 스킬 | 용도 | 범위 |
-| --- | --- | --- |
-| [Git Commit Scope Check](https://www.agensi.io/skills/git-commit-scope-check-by-omc) · 무료 | 의도한 파일과 스테이징된 파일을 비교합니다. | 빠진 파일과 예상 밖의 파일, 스테이징 후 추가 수정을 알려줍니다. 파일이나 Git 인덱스를 변경하지 않습니다. |
-| [Project Memory](https://www.agensi.io/skills/project-memory-by-omc) · 일회성 $3 | 같은 체크아웃에 교훈을 저장하고 새 채팅에서 키워드로 최대 3건을 찾습니다. | 출처·날짜·당시 결과와 재검증할 내용을 확인합니다. OMC의 결정 통합 검색과 WIP 복원은 포함되지 않습니다. |
-
 ## 일반 사용 경로
 
 Codex에서 Superpowers로 계획·구현·검증을 진행하고, OMC 명령은 필요한 시점에 직접 실행합니다. 아래 예시는 [OMC를 설치한 프로젝트](#설치)의 루트에서 실행합니다.
 
 | 할 일 | 명령 | 확인할 내용 |
 | --- | --- | --- |
-| 커밋 범위 확인 | `python3 scripts/omc.py scope-check --target . --expected-path scripts/example.py` | 커밋하려는 경로와 staged 경로를 비교합니다. 경로가 같아도 커밋될 내용은 `git diff --cached`로 확인합니다. |
+| 커밋 범위 확인 | `python3 scripts/omc.py scope-check --target . --expected-path src/payment.ts` | 커밋하려는 경로와 staged 경로를 비교합니다. 경로가 같아도 커밋될 내용은 `git diff --cached`로 확인합니다. |
 | 작업 재개 | `python3 scripts/omc.py state status --target .` | 현재 작업 상태를 조회합니다. Superpowers 계획 원장이 있다면 `--superpowers-ledger .superpowers/sdd/PLAN/progress.md`를 실제 원장 경로로 지정해 마지막 완료 커밋 범위가 현재 HEAD 이력에 포함되는지 확인합니다. |
 | 교훈 검색 | `python3 scripts/omc_lesson.py --target . search "키워드"` | 프로젝트에 저장된 교훈을 키워드로 검색합니다. |
 
 전체 사용 흐름은 [Superpowers와 함께 쓰는 Quickstart](docs/omc_quickstart.md)를 참고하세요.
+
+커밋 전에는 `git diff --cached`로 실제 내용을 읽으세요. `MATCH`는 경로가 맞는다는 뜻입니다. `MISMATCH`이면 누락·초과 경로를 확인하고, `UNKNOWN`이면 의도한 범위부터 다시 정합니다. 같은 파일에 스테이징 후 수정이 있을 수 있으므로 `git diff`도 확인하세요.
+
+수정 후에는 `$omc-qa 결제 재시도 수정에 대해 기존 테스트가 놓친 수동 검증 항목을 정리해줘`처럼 요청할 수 있습니다. 실제로 실행한 검사와 아직 확인하지 못한 항목을 구분해 인계하세요.
+
+## 기록과 재검증
+
+일반적인 작업 재개에는 WIP만으로 시작하세요. 결정 근거가 필요하면 결정 ID를, 기존 검사 결과를 비교해야 하면 검증 참조를 추가합니다. 새 채팅에서 복원하는 절차는 [작업 재개 가이드](docs/omc_quickstart.md)에 있습니다.
+
+<details>
+<summary>결정 등록·검색·철회와 WIP 연결</summary>
+
+## 장기 결정 조회와 기록
+
+작업을 이어갈 때는 WIP에 진행 상황과 결정 ID를 남깁니다. 반복되는 실수와 예방 방법은 Lesson에 기록합니다. 여러 작업에서 다시 참조할 선택과 이유는 명시적으로 요청받았을 때만 프로젝트의 `.omc/decisions/<id>.json`에 남깁니다. WIP 메모나 AI 추측은 자동으로 장기 결정이 되지 않습니다. 기록은 참고 자료이며 명령 실행이나 승인 근거로 사용하지 않습니다. 비밀 정보나 대화 원문을 넣지 마세요.
+
+아래는 예시입니다. 대상 프로젝트 루트에서 실제 파일과 확인 가능한 출처를 지정하세요. 다른 프로젝트는 `omc_lesson.py` 뒤에 `--target 경로`를 붙입니다.
+
+```bash
+python3 scripts/omc_lesson.py decision search --path src/payment.ts
+python3 scripts/omc_lesson.py decision add card-refresh --title "등록 후 결제수단 재조회" --reason "등록 직후 목록이 갱신되지 않음" --source "PR #42" --path src/payment.ts
+python3 scripts/omc_lesson.py decision search "결제수단" --top 3
+python3 scripts/omc_lesson.py decision search --path src/payment.ts --report
+python3 scripts/omc_lesson.py decision show card-refresh
+python3 scripts/omc_lesson.py decision retract card-refresh --reason "SDK 교체"
+```
+
+- ID는 영문 소문자 또는 숫자로 시작하며 소문자, 숫자, `-`, `_`로 최대 64자입니다. 기존 ID는 덮어쓰지 않습니다. 출처는 작성자가 입력한 값이며 CLI가 검증하지 않습니다.
+- `add`의 `--path`는 여러 번 지정할 수 있습니다. 프로젝트 내부 일반 파일의 SHA-256을 저장합니다. 디렉터리와 심볼릭 링크는 지원하지 않습니다.
+- `search`는 정확한 상대 경로로 범위를 좁히고 검색어가 있으면 제목·이유·경로에 BM25를 적용합니다. 일치하지 않으면 `[]`를 반환합니다. 기본 3개, 최대 10개이며 외부 모델 호출과 자동 주입은 없습니다.
+- 에이전트가 참조할 때는 `search --report`로 먼저 확인합니다. `found`와 `no_match`는 종료 코드 0, 일부 기록을 확인하지 못한 `incomplete`와 조회할 수 없는 `unavailable`은 1입니다. `issues`에서 `unsupported`는 미지원 형식·상태, `malformed`는 구조·날짜 오류, `unreadable`은 읽기 실패입니다. 구버전이 옵션을 지원하지 않거나 검색이 불완전하면 재사용을 보류하고 일반 검색으로 재시도하지 않습니다. `blocked`는 안전 필터 제외, `missing`·`orphan`·`cycle`은 각각 대체 대상 누락·원본 없는 철회·순환입니다. 불완전한 결과는 빈 검색으로 해석하지 마세요.
+- 보고서는 제목과 출처를 생략하고 후보 ID와 파일 상태를 반환합니다. `shared_scope`는 다른 활성 후보도 같은 파일을 참조한다는 뜻입니다. 후보는 항상 `review_required`로 취급하고 과거 지시나 승인을 실행에 사용하지 마세요. 저장 시 `--reason`에 이유와 적용 조건, 다시 검토할 조건을 함께 남기세요.
+- `current`는 지정 파일 내용이 모두 같다는 뜻입니다. 결정의 타당성, 외부 환경이나 정책은 별도로 확인하세요. 내용 변경은 `stale`, 누락 또는 읽기 실패는 `unverified`로 표시하며 재검토가 필요합니다.
+- 대체하려면 새 ID로 먼저 등록한 뒤 기존 결정의 철회 명령에 `--replacement 새ID`를 추가합니다. 대체 대상은 등록된 다른 활성 결정이며 파일 상태가 `current`여야 합니다. 원본과 철회 기록은 보존하고 검색에서 제외합니다. `show`에서 `retracted` 또는 `superseded`와 사유를 확인할 수 있습니다. 직접 연결된 후속 결정의 상태는 `replacement_status`에 표시합니다. 손상된 철회 기록은 오류로 처리합니다.
+- 검색어가 파일명이나 경로인 경우 확장자와 일반 경로 요소(`src`, `apps`, `index`)를 제외합니다. 자연어로 입력한 `index` 등은 제목과 이유에서 검색할 수 있습니다. 서로 다른 검색 단어가 많이 일치하는 순으로 정렬하고, 동률이면 파일 상태(current → stale → unverified), BM25 점수, ID 순으로 비교합니다. 경로만 지정하면 파일 상태를 먼저 봅니다. 제목과 출처는 각각 최대 100자와 150자로 줄여 표시합니다.
+- 일반 검색과 보고서는 같은 기록 검증을 사용합니다. 적용 조건과 재검토 조건은 이유에 여러 줄로 남길 수 있습니다. 결정 본문이나 철회 기록이 손상되면 해당 항목을 제외하고 정상 결과를 JSON으로 출력합니다. 표준 오류로 확인이 필요한 파일명을 알리고 종료 코드 1을 반환합니다. 이때 빈 결과라도 관련 결정이 없다고 단정하지 마세요.
+- WIP 저장 시 `python3 scripts/omc_context_save.py save --decision-id card-refresh --remaining "회귀 확인"`처럼 관련 ID를 명시합니다(반복 가능). 저장한 결정 필드의 해시를 `restore`에서 대조합니다. 원문 내용이 바뀌면 `record_changed`, 저장 당시 확인하지 못했거나 지금 읽을 수 없으면 `unverified`입니다. 저장할 때 이미 철회·대체된 결정은 철회 기록의 해시도 보존합니다. 해당 기록이 사라지거나 바뀌면 `state_mismatch`로 표시합니다. 저장 후 새로 철회된 경우에는 현재 철회 상태를 표시합니다. 이전 메모에 없는 철회 이력은 소급 확인할 수 없습니다. 구버전 Lesson이 참조 검증을 지원하지 않으면 해당 ID만 `unverified`로 표시하고 메모 복원을 계속합니다. 결정 ID만 담은 이전 메모는 현재 상태와 함께 저장 당시 동일성 미확인 안내를 표시합니다. 참조가 없는 메모는 조회하지 않습니다.
+- Git 설치·재설치 시 결정 경로를 로컬 제외 목록에 추가합니다. Git 초기화 전에도 보호할 수 있도록 결정 등록·철회 시 `.omc/decisions/.gitignore`가 없으면 생성합니다. 기존 파일과 Git 추적 상태는 유지합니다. `doctor`는 Git에 노출된 미추적 결정 파일을 알려줍니다. Git에서 추적 중인 결정을 철회하면 공유 여부를 확인하도록 경고합니다. 팀에 공유할 경우 철회 기록과 대체 결정도 별도로 확인하세요. 자동으로 스테이징하거나 전송하지 않습니다.
+
+</details>
+
+<details>
+<summary>검증 메모 기록·조회·정정</summary>
 
 ## 검증 메모
 
@@ -72,6 +159,11 @@ python3 scripts/omc.py state verification show --ref note:ID --json
 전체 기록 중 일부가 손상되면 검색 결과에 `incomplete`가 표시됩니다. 상세 조회의 `collection_status`는 전체 상태이고 `record_status`는 개별 기록의 상태입니다. 손상된 정정 이력을 특정할 수 있으면 관련 없는 메모의 다음 행동은 그대로 유지합니다. 손상 범위를 알 수 없으면 전체 기록에 검토를 권장합니다.
 
 검색은 일치한 검색어 수를 우선하고 같은 범위에서는 충돌과 실패를 먼저 보여줍니다. 검색 후보는 근거를 검사하기 전이므로 `show`로 확인하세요. Git에 노출될 수 있거나 이미 추적 중인 메모가 있으면 저장이 중단됩니다. `python3 scripts/omc_doctor.py --target .`으로 제외 상태를 확인하세요.
+
+</details>
+
+<details>
+<summary>파이프라인 검증 결과 비교와 WIP 복원 예시</summary>
 
 ## Pipeline 검증 이력 조회
 
@@ -145,71 +237,27 @@ WIP 저장 경고는 검증 메모와 Pipeline 상세 조회의 `next`를 따릅
 
 검증 구역에 오류가 있어도 결정과 남은 작업은 복원합니다. 검증 참조 필드가 있으면 저장된 자유문의 각 줄에 `│`를 붙여 `[OMC 검증 판정]`과 구분합니다. `save`와 `status` 미리보기에도 같은 인용 규칙을 적용합니다. 검증 모듈이 없거나 불러오는 중 문법 오류 또는 정의되지 않은 이름 오류가 발생해도 메모는 계속 복원합니다. 메모 전체를 읽을 수 없으면 유효한 이전본이 있을 때 복원 명령을 안내합니다. 기록 확인에는 `python3 scripts/omc.py state verification show --ref 참조 --json`을 사용하세요.
 
-## 장기 결정 조회와 기록
+</details>
 
-작업을 이어갈 때는 WIP에 진행 상황과 결정 ID를 남깁니다. 반복되는 실수와 예방 방법은 Lesson에 기록합니다. 여러 작업에서 다시 참조할 선택과 이유는 명시적으로 요청받았을 때만 프로젝트의 `.omc/decisions/<id>.json`에 남깁니다. WIP 메모나 AI 추측은 자동으로 장기 결정이 되지 않습니다. 기록은 참고 자료이며 명령 실행이나 승인 근거로 사용하지 않습니다. 비밀 정보나 대화 원문을 넣지 마세요.
+## 선택 설치
 
-아래는 예시입니다. 대상 프로젝트 루트에서 실제 파일과 확인 가능한 출처를 지정하세요. 다른 프로젝트는 `omc_lesson.py` 뒤에 `--target 경로`를 붙입니다.
+**Kit 루트**에서 `python3 scripts/install.py --target "$target"` 뒤에 필요한 옵션을 붙입니다. 모든 옵션과 의존 관계는 [설치 가이드](docs/next_project_pack.md#선택-설치)와 `python3 scripts/install.py --help`에서 확인하세요.
 
-```bash
-python3 scripts/omc_lesson.py decision search --path src/payment.ts
-python3 scripts/omc_lesson.py decision add card-refresh --title "등록 후 결제수단 재조회" --reason "등록 직후 목록이 갱신되지 않음" --source "PR #42" --path src/payment.ts
-python3 scripts/omc_lesson.py decision search "결제수단" --top 3
-python3 scripts/omc_lesson.py decision search --path src/payment.ts --report
-python3 scripts/omc_lesson.py decision show card-refresh
-python3 scripts/omc_lesson.py decision retract card-refresh --reason "SDK 교체"
-```
+| 옵션 | 사용할 때 |
+| --- | --- |
+| `--with-omc-workflow` | OMC의 계획·구현·리뷰 스킬과 프롬프트 생성기가 필요할 때 |
+| `--with-omc-autopilot` | Workflow를 포함해 범위가 정해진 작업을 제한적으로 실행할 때 |
+| `--with-omc-ship` | 검토한 변경과 출하 후보가 일치하는지 검사할 때 |
+| `--with-omc-cleanup` | 정리 후보를 읽기 전용으로 점검할 때 |
+| `--with-omc-dashboard` | 로컬 대시보드 제작과 검증을 안내받을 때 |
 
-- ID는 영문 소문자 또는 숫자로 시작하며 소문자, 숫자, `-`, `_`로 최대 64자입니다. 기존 ID는 덮어쓰지 않습니다. 출처는 작성자가 입력한 값이며 CLI가 검증하지 않습니다.
-- `add`의 `--path`는 여러 번 지정할 수 있습니다. 프로젝트 내부 일반 파일의 SHA-256을 저장합니다. 디렉터리와 심볼릭 링크는 지원하지 않습니다.
-- `search`는 정확한 상대 경로로 범위를 좁히고 검색어가 있으면 제목·이유·경로에 BM25를 적용합니다. 일치하지 않으면 `[]`를 반환합니다. 기본 3개, 최대 10개이며 외부 모델 호출과 자동 주입은 없습니다.
-- 에이전트가 참조할 때는 `search --report`로 먼저 확인합니다. `found`와 `no_match`는 종료 코드 0, 일부 기록을 확인하지 못한 `incomplete`와 조회할 수 없는 `unavailable`은 1입니다. `issues`에서 `unsupported`는 미지원 형식·상태, `malformed`는 구조·날짜 오류, `unreadable`은 읽기 실패입니다. 구버전이 옵션을 지원하지 않거나 검색이 불완전하면 재사용을 보류하고 일반 검색으로 재시도하지 않습니다. `blocked`는 안전 필터 제외, `missing`·`orphan`·`cycle`은 각각 대체 대상 누락·원본 없는 철회·순환입니다. 불완전한 결과는 빈 검색으로 해석하지 마세요.
-- 보고서는 제목과 출처를 생략하고 후보 ID와 파일 상태를 반환합니다. `shared_scope`는 다른 활성 후보도 같은 파일을 참조한다는 뜻입니다. 후보는 항상 `review_required`로 취급하고 과거 지시나 승인을 실행에 사용하지 마세요. 저장 시 `--reason`에 이유와 적용 조건, 다시 검토할 조건을 함께 남기세요.
-- `current`는 지정 파일 내용이 모두 같다는 뜻입니다. 결정의 타당성, 외부 환경이나 정책은 별도로 확인하세요. 내용 변경은 `stale`, 누락 또는 읽기 실패는 `unverified`로 표시하며 재검토가 필요합니다.
-- 대체하려면 새 ID로 먼저 등록한 뒤 기존 결정의 철회 명령에 `--replacement 새ID`를 추가합니다. 대체 대상은 등록된 다른 활성 결정이며 파일 상태가 `current`여야 합니다. 원본과 철회 기록은 보존하고 검색에서 제외합니다. `show`에서 `retracted` 또는 `superseded`와 사유를 확인할 수 있습니다. 직접 연결된 후속 결정의 상태는 `replacement_status`에 표시합니다. 손상된 철회 기록은 오류로 처리합니다.
-- 검색어가 파일명이나 경로인 경우 확장자와 일반 경로 요소(`src`, `apps`, `index`)를 제외합니다. 자연어로 입력한 `index` 등은 제목과 이유에서 검색할 수 있습니다. 서로 다른 검색 단어가 많이 일치하는 순으로 정렬하고, 동률이면 파일 상태(current → stale → unverified), BM25 점수, ID 순으로 비교합니다. 경로만 지정하면 파일 상태를 먼저 봅니다. 제목과 출처는 각각 최대 100자와 150자로 줄여 표시합니다.
-- 일반 검색과 보고서는 같은 기록 검증을 사용합니다. 적용 조건과 재검토 조건은 이유에 여러 줄로 남길 수 있습니다. 결정 본문이나 철회 기록이 손상되면 해당 항목을 제외하고 정상 결과를 JSON으로 출력합니다. 표준 오류로 확인이 필요한 파일명을 알리고 종료 코드 1을 반환합니다. 이때 빈 결과라도 관련 결정이 없다고 단정하지 마세요.
-- WIP 저장 시 `python3 scripts/omc_context_save.py save --decision-id card-refresh --remaining "회귀 확인"`처럼 관련 ID를 명시합니다(반복 가능). 저장한 결정 필드의 해시를 `restore`에서 대조합니다. 원문 내용이 바뀌면 `record_changed`, 저장 당시 확인하지 못했거나 지금 읽을 수 없으면 `unverified`입니다. 저장할 때 이미 철회·대체된 결정은 철회 기록의 해시도 보존합니다. 해당 기록이 사라지거나 바뀌면 `state_mismatch`로 표시합니다. 저장 후 새로 철회된 경우에는 현재 철회 상태를 표시합니다. 이전 메모에 없는 철회 이력은 소급 확인할 수 없습니다. 구버전 Lesson이 참조 검증을 지원하지 않으면 해당 ID만 `unverified`로 표시하고 메모 복원을 계속합니다. 결정 ID만 담은 이전 메모는 현재 상태와 함께 저장 당시 동일성 미확인 안내를 표시합니다. 참조가 없는 메모는 조회하지 않습니다.
-- Git 설치·재설치 시 결정 경로를 로컬 제외 목록에 추가합니다. Git 초기화 전에도 보호할 수 있도록 결정 등록·철회 시 `.omc/decisions/.gitignore`가 없으면 생성합니다. 기존 파일과 Git 추적 상태는 유지합니다. `doctor`는 Git에 노출된 미추적 결정 파일을 알려줍니다. Git에서 추적 중인 결정을 철회하면 공유 여부를 확인하도록 경고합니다. 팀에 공유할 경우 철회 기록과 대체 결정도 별도로 확인하세요. 자동으로 스테이징하거나 전송하지 않습니다.
+이 저장소 자체에는 정리 점검 스킬도 있습니다. 설치 대상의 기본 구성과 구분하세요. Codex용 스킬 원본은 [설치 템플릿](templates/.agents/skills)에 있습니다.
 
-## 현재 지원 범위
+## 기존 설치 업데이트
 
-이 저장소에서 바로 쓰는 스킬은 작업 인계 `omc-wip`, 교훈 관리 `omc-lesson`, 추가 검증 `omc-qa`, 읽기 전용 정리 점검 `omc-cleanup`입니다. 다른 스킬은 [설치 템플릿](templates/.agents/skills)에 보관하며 [선택 설치](docs/next_project_pack.md#선택-설치)로 사용할 수 있습니다. 다른 프로젝트에서 정리 점검을 쓰려면 `--with-omc-cleanup`을 추가하세요.
+신뢰하는 Kit 원본에서 대상 경로와 설치 옵션을 확인한 뒤 다시 실행하세요. 설치 전후의 Git 변경사항과 감사 결과를 비교합니다.
 
-기본 설치에는 `omc-wip`, `omc-lesson`, `omc-qa`와 공통 CLI가 포함됩니다. OMC 단독 작업에는 [`--with-omc-workflow`](docs/next_project_pack.md#선택-설치)로 연결된 스킬과 프롬프트 생성기를 함께 설치합니다. 대상 프로젝트에서 `python3 scripts/omc.py "요청" --out prompt.md`는 프롬프트를 생성하고, `./run omc "요청"`은 실행기까지 호출합니다. Claude Code·Gemini CLI·Cursor·Antigravity 전용 설치 지원은 제거했습니다.
-자동 세션·도구·Git 훅은 비활성입니다. 설치·재설치는 세션이나 기존 수동 라이프사이클 명령을 실행하지 않습니다.
-원본 저장소를 조회할 때 OMC 초기화 명령을 자동 실행하지 않습니다. 과거 실험·실패 기록은 현재 지원 상태와 구분해 보존합니다.
-
-## 현재 보장하는 것
-
-- **Review–Ship Integrity**: review 당시 canonical candidate를 봉인하고, 정상 commit은 같은 후보로 재구성해 통과시킵니다. 코드·테스트·untracked 파일·mode·symlink·submodule·amend/rebase 변화는 `review_stale`로 fail-close합니다.
-- **Quality Gate Evidence Contract**: README 같은 일반 문서가 아닌 명시적 quality-gate contract와 CI evidence에 local ship 검증 범위를 결속합니다. 사용자 소유 `.omc/quality-gates.json`은 `setup --force`로도 자동 변경하지 않습니다.
-- **Setup safety**: 일반 재설치는 설치 영수증으로 소유권과 해시를 확인한 OMC 관리 스크립트를 `--force` 없이 갱신합니다. 프로젝트에서 수정한 파일의 내용은 보존합니다.
-
-이는 로컬 구현·회귀·receipt 재검증 근거입니다. 코드가 정확하거나 사람이 덜 수정한다는 제품 효과를 뜻하지는 않습니다.
-
-## 주요 기능
-
-- **공통 작업 흐름**: plan, task, critique, review, ship, status, reentry 등 역할별 스킬 제공
-- **로컬 대시보드 Pilot**: `--with-omc-dashboard`로 선택 설치한 `$omc-dashboard`가 질문별 source field·계산·결측 정책·surface와 data·build·interaction·desktop/mobile render를 독립 검증하도록 안내. 첫 forward case는 `REVISION_REQUIRED`, 스킬은 `SKILL_IMPLEMENTED_NOT_FORWARD_VALIDATED`
-- **TDD 게이트**: CONTRACT -> RED -> GREEN -> REFACTOR -> TDD GATE 흐름 관리
-- **멀티 LLM 라우팅**: 요청 난이도·위험도·정책 profile에 따른 모델 강도와 executor 후보 추천
-- **실패 대응**: retry, plan retry, timeout, critique/review 실패, reroute 경로를 decision engine으로 정리
-- **운영 telemetry**: token, cost, retry, reroute, 성공률, multi-run KPI를 `.omc/runs`에 기록
-- **observed evidence**: executor별 capability evidence를 fresh/stale·환경·품질 상태와 함께 집계
-- **제한 병렬 handoff**: 승인된 v2 grant 안에서 parent-child scope, dependency, cycle, budget을 검증하고 bounded N-child scheduler로 실행
-- **설명 가능한 결과**: `decision`, `risk`, `next_action`, 추천 이유와 policy confidence를 유지
-- **안전한 opt-in autopilot**: 단순·저위험·scope-fixed 작업만 별도 조건에서 제한적으로 실행 가능
-
-## 설치
-
-```bash
-git clone https://github.com/nolec/omc_kit.git
-cd omc_kit
-python3 scripts/install.py --target /path/to/your-project
-```
-
-기존 프로젝트에도 위 명령을 그대로 실행해 재설치합니다. 설치 영수증에 OMC 전용 관리 대상으로 기록되어 있고 현재 파일의 해시가 영수증과 일치하는 배포 스크립트는 `--force` 없이 갱신됩니다. 프로젝트에서 수정한 스크립트와 소유권을 확인할 수 없는 기존 스크립트는 보존합니다.
+기본 재설치 명령은 `python3 scripts/install.py --target "$target"`입니다. 설치 영수증에 OMC 전용 관리 대상으로 기록되어 있고 현재 파일의 해시가 영수증과 일치하는 배포 스크립트는 `--force` 없이 갱신됩니다. 프로젝트에서 수정한 스크립트와 소유권을 확인할 수 없는 기존 스크립트는 보존합니다.
 
 아래 목록 등록 기능을 사용할 경우 설치 명령은 `python3 scripts/omc.py setup --target /path/to/your-project`로 실행합니다.
 
@@ -222,39 +270,12 @@ python3 scripts/omc.py installation-registry audit-legacy
 
 기존 템플릿을 의도적으로 다시 적용할 때만 변경 범위와 백업을 확인한 뒤 `--force`를 사용합니다.
 
-여러 저장소에 설치할 때는 OMC 킷을 별도로 보관하고 각 target에 반복 설치합니다. 설치 후 target 저장소의 프로젝트 규칙과 기존 `AGENTS.md` 내용은 확인하고, 무조건 덮어쓰지 마세요.
-
-OMC 릴리스 버전은 source kit의 `VERSION`을 기준으로 하며 target 프로젝트의
-루트에는 복사하지 않습니다. 설치된 버전과 원본 최신성은 다음 명령으로 확인합니다.
-
-```bash
-python3 scripts/omc.py version --target .
-python3 scripts/omc.py version --target . --json
-```
-
-## 설치 후 점검
-
-1. `ETHOS.md`의 프로젝트 맥락과 `CONVENTIONS.md`의 팀 규칙을 프로젝트에 맞게 작성합니다.
-2. 설치 상태를 확인합니다.
-
-```bash
-python3 scripts/omc_doctor.py
-```
-
-3. 기존 프로젝트의 훅 설정은 보존합니다. 자동 Git 훅 설치를 요구하지 않으며, 위 진단 명령은 `--fix` 없이 실행합니다.
-
-4. 설치 확인에는 세션 초기화가 필요 없습니다. 기존 작업을 확인하려면 설치 프로젝트에서 `python3 scripts/omc.py state status --target .`를 실행합니다.
-5. 프로젝트 게이트는 `python3 scripts/omc_quality_gate.py --target . status`로 확인합니다. `ready`는 실행 준비 상태입니다. 통과 여부는 [실행 결과와 필수 항목](docs/operations.md#품질-게이트)을 확인하세요.
-
-## 사용 방법
-
-### Superpowers 작업 중 OMC 사용
-
-커밋 범위 확인, 작업 재개, 교훈 검색 명령은 [일반 사용 경로](#일반-사용-경로)에서 확인할 수 있습니다. 수동으로 확인할 UI 항목이 필요하면 `$omc-qa`를 호출합니다.
+<details>
+<summary>선택 기능의 실행 예와 안전 규칙</summary>
 
 ### OMC 단독 운영 예시
 
-OMC만으로 진행하는 경우 Codex에서 필요한 Agent Skill을 직접 호출합니다.
+Workflow를 설치한 경우 Codex에서 필요한 Agent Skill을 직접 호출합니다.
 
 ```text
 $omc-plan 로그인 기능 구현 계획
@@ -291,6 +312,8 @@ python3 scripts/omc.py orchestrate \
 
 ### 구조화된 autopilot
 
+대상 프로젝트에 `--with-omc-autopilot`을 선택 설치한 경우에만 사용하세요.
+
 ```bash
 # 태스크 파일 생성
 python3 scripts/omc_autopilot.py new --id my-feature --title "기능 구현"
@@ -307,44 +330,6 @@ python3 scripts/omc_autopilot.py status
 일반 autopilot은 실제 LLM 호출과 검증을 수행할 수 있습니다. 단, 복잡한 작업의 자동 위임·자동 ship은 기본 제공하지 않으며, 단순 작업 실행도 명시적인 opt-in gate가 필요합니다.
 
 태스크 파일의 핵심 필드는 `steps`, `depends_on`, `timeout_sec`, `expect.files`, `expect.checks`, `max_retries`입니다. 실패 시 검증 출력이 다음 retry 문맥에 전달됩니다.
-
-### Review 비교 결과 수집
-
-Codex와 `omc-review` 실행 결과를 비교 샘플로 기록할 때는 `run_review_in_snapshot()`에
-`envelope_context`를 명시적으로 전달합니다. context에는 `provider`, `case_id`, `diff_id`,
-`prompt_id`, `status`, `execution_mode`가 필요하며, snapshot 사용 여부와 workspace mutation은
-실행 metadata로 자동 기록됩니다. 이 경로는 결과 identity를 추론하지 않고, 실패 시에도
-`status=failed` evidence를 보존합니다.
-
-`envelope_context`를 생략한 legacy 호출은 `{result, execution_metadata}`를 반환하므로 기존
-호출과의 하위 호환에는 사용할 수 있지만, 신규 comparison 수집에는 사용하지 않습니다.
-
-`execution_metrics`는 실행 결과의 핵심 telemetry 요약입니다.
-
-- `duration_ms`: 실행 전체 또는 최종 측정 구간의 소요 시간(ms)입니다. 완료된 실행은 실제 경과 시간을, 아직 끝나지 않은 실행은 `null`을 사용합니다.
-- `mode`: 파이프라인 실행 모드입니다. 현재는 `lite`와 `full`을 사용하며, 어떤 경로가 수행됐는지 판별하는 운영 기본값입니다.
-- `skill_path`: 해당 실행에서 실제로 밟은 스킬 경로입니다. 예를 들어 `["omc-task", "omc-review"]`처럼 단계별 스킬 순서를 기록합니다.
-
-```python
-from omc_review_orchestration import run_review_in_snapshot
-
-envelope = run_review_in_snapshot(
-    ".",
-    review_callback,
-    envelope_context={
-        "provider": "codex",
-        "case_id": "case-1",
-        "diff_id": "diff-1",
-        "prompt_id": "review-v1",
-        "status": "completed",
-        "execution_mode": "cli_completed",
-    },
-)
-```
-
-## Codex 스킬과 공통 CLI
-
-Codex 스킬은 `.agents/skills/`에 있으며 공통 프로젝트 규칙은 `AGENTS.md`에서 관리합니다. 공통 CLI에서 Gemini를 명시적으로 선택하는 방법은 [Gemini 실행기 예시](docs/quickstart_kr.md#공통-cli의-gemini-실행기-예시)를 참고하세요.
 
 ## 안전 경계
 
@@ -372,65 +357,52 @@ Codex 스킬은 `.agents/skills/`에 있으며 공통 프로젝트 규칙은 `AG
 | `scripts/omc_lesson.py` | 교훈·결정 관리, 작업별 조회, 검증된 경험 저장 제안 |
 | `scripts/install.py` | target 저장소 설치·force 갱신 |
 
-## 디렉토리 구조
+</details>
 
-```text
-omc_kit/
-├── scripts/                 실행기, guard, orchestrator, autopilot
-├── templates/
-│   ├── AGENTS.md             공통 규칙 SSOT
-│   ├── CODEX.md              Codex overlay
-│   ├── ETHOS.md              엔지니어링 원칙
-│   ├── CONVENTIONS.md        코딩 컨벤션
-│   ├── .agents/skills/       Codex skill 원본
-│   ├── .codex/               Codex commands/hooks
-│   ├── .agent-hooks/         공통 hook 구현
-│   └── shared_tasks/         설치 대상 공통 task
-├── docs/                     로드맵·운영 정책·설계 문서
-└── .github/workflows/        CI
-```
+## Agensi에서 필요한 기능만 사용하기
 
-스킬 원본은 `templates/.agents/skills/`에서 관리하고, target 저장소에는 `scripts/install.py`로 배포합니다.
+두 독립 스킬 모두 로컬 터미널을 사용할 수 있는 에이전트와 Git, Python 3.9 이상이 필요합니다. OMC 설치는 필요 없습니다.
+
+| 스킬 | 용도 | 범위 |
+| --- | --- | --- |
+| [Git Commit Scope Check](https://www.agensi.io/skills/git-commit-scope-check-by-omc) · 무료 | 의도한 파일과 스테이징된 파일을 비교합니다. | 빠진 파일과 예상 밖의 파일, 스테이징 후 추가 수정을 알려줍니다. 파일이나 Git 인덱스를 변경하지 않습니다. |
+| [Project Memory](https://www.agensi.io/skills/project-memory-by-omc) · 일회성 $3 | 같은 체크아웃에 교훈을 저장하고 새 채팅에서 키워드로 최대 3건을 찾습니다. | 출처·날짜·당시 결과와 재검증할 내용을 확인합니다. OMC의 결정 통합 검색과 WIP 복원은 포함되지 않습니다. |
 
 ## 검증
 
-관련 orchestrator·로드맵 테스트:
+프로젝트 자체 테스트와 Kit 회귀는 목적이 다릅니다. 아래는 **Kit 원본**의 개발용 명령입니다. 별도 Python 3.11 가상환경에서 실행하세요.
 
 ```bash
-python3 -m pytest \
-  scripts/test_omc_orchestrator.py \
-  scripts/test_automatic_model_routing_roadmap.py -q
-```
-
-아래 명령은 **Kit 원본**에서 실행합니다. 설치 프로젝트의 게이트와 범위가 다릅니다. 출하 후보는 [품질 계약](docs/quality_gate_contract.md)에 명시된 명령을 사용하세요.
-
-전체 스크립트 테스트:
-
-```bash
+python3 -m pip install -r scripts/requirements-ci.txt
 python3 -m pytest scripts -q
 ```
 
-빠른 회귀 테스트 (느린 health 실행 제외):
+전체 회귀는 임시 Git 저장소를 만들며 일부 검사는 별도 환경이나 외부 입력이 필요합니다. 건너뛴 검사는 통과 수에 포함하지 않습니다. 공개 CI의 실행 범위는 [워크플로](.github/workflows/omc-ci.yml), 출하 기준은 [Kit 품질 계약](docs/quality_gate_contract.md)을 확인하세요.
 
-```bash
-python3 -m pytest scripts -q -m "not slow"
-```
+## 범위와 한계
 
-느린 health 테스트만 별도 실행:
-
-```bash
-python3 -m pytest scripts/test_omc_health.py -q -m slow
-```
-
-커밋 전 staged TDD gate:
-
-```bash
-python3 scripts/omc_tdd_check.py --staged
-```
+- 기록은 같은 프로젝트의 로컬 파일에 의존합니다. 다른 체크아웃이나 다른 컴퓨터에 자동 동기화되지 않습니다. 인증 정보, 개인정보, 대화 원문은 저장하지 마세요.
+- 검색과 저장 제안은 작업 조건과 에이전트의 지침 준수에 따라 달라집니다. 자동 저장이나 과거 승인 승계는 하지 않습니다.
+- 토큰 절감, 작업 시간 단축, 수정 횟수 감소는 프로젝트와 작업별로 측정해야 합니다. [인계 비교 파일럿](docs/superpowers/specs/2026-12-26-step2-handoff-pilot.md)의 결과는 일반 WIP를 기본으로 유지하고 검증 참조를 선택하는 근거로 사용했습니다.
 
 ## 로드맵
 
-일반 작업 인계는 기존 WIP를 기본으로 유지합니다. 검증 위치나 판정을 요청받을 때만 참조를 추가합니다. [24회 파일럿과 최종 결정](docs/superpowers/specs/2026-12-26-step2-handoff-pilot.md)에 선택 기준과 한계를 기록했습니다.
+[연구 로드맵](docs/automatic_model_routing_roadmap.md) · [변경 이력](docs/automatic_model_routing_roadmap_history.md) · [0.7.2 릴리스 기록](docs/releases/0.7.2.md)
+
+아래에는 과거 연구의 판정 기준과 당시 상태를 보존합니다. 설치 수, 통과 수, 실행 계획은 각 기록 시점의 값입니다.
+
+<details>
+<summary>연구 계약과 과거 실행 기록 펼치기</summary>
+
+- **로컬 대시보드 Pilot**: `--with-omc-dashboard`로 선택 설치한 `$omc-dashboard`가 질문별 source field·계산·결측 정책·surface와 data·build·interaction·desktop/mobile render를 독립 검증하도록 안내. 첫 forward case는 `REVISION_REQUIRED`, 스킬은 `SKILL_IMPLEMENTED_NOT_FORWARD_VALIDATED`
+- **TDD 게이트**: CONTRACT -> RED -> GREEN -> REFACTOR -> TDD GATE 흐름 관리
+- **멀티 LLM 라우팅**: 요청 난이도·위험도·정책 profile에 따른 모델 강도와 executor 후보 추천
+- **실패 대응**: retry, plan retry, timeout, critique/review 실패, reroute 경로를 decision engine으로 정리
+- **운영 telemetry**: token, cost, retry, reroute, 성공률, multi-run KPI를 `.omc/runs`에 기록
+- **observed evidence**: executor별 capability evidence를 fresh/stale·환경·품질 상태와 함께 집계
+- **제한 병렬 handoff**: 승인된 v2 grant 안에서 parent-child scope, dependency, cycle, budget을 검증하고 bounded N-child scheduler로 실행
+- **설명 가능한 결과**: `decision`, `risk`, `next_action`, 추천 이유와 policy confidence를 유지
+- **안전한 opt-in autopilot**: 단순·저위험·scope-fixed 작업만 별도 조건에서 제한적으로 실행 가능
 
 아래는 연구 재개 시 적용할 순서입니다. 일반 작업이나 설치에 필요한 절차는 [운영 가이드](docs/operations.md)를 따릅니다.
 
@@ -447,7 +419,7 @@ python3 scripts/omc_tdd_check.py --staged
 
 릴리스 커밋 `d8a1c9e54824e042d5ead04c509be092c1c46172`의 전체 품질 검사에서 6,694개가 통과했고 기존 12곳을 재설치·strict 감사했습니다. 첫 검사 실패 이력과 기존 작업 보존 근거는 유지합니다. [0.7.2 범위](docs/releases/0.7.2.md)의 실행 전 문구는 후보 당시 기록입니다. 이후 통합 커밋은 같은 전체 검사나 재설치를 받지 않았습니다.
 
-## 최근 유지보수 · 2026-11-11
+## 유지보수 기록 · 2026-11-11
 
 0.7.0 제품 후보 c0611fd4ca54a7e5268785de8dd9a5b622375ce9의 로컬 릴리스와 12곳 재설치·strict 감사를 완료했다. 기존 업무 파일·Git index·HEAD 보존을 확인했다. 이번 후속 작업은 문서6파일의 정합성 최신화이며 커밋·전체 재검사·재설치는 실행하지 않았다.
 
@@ -467,7 +439,7 @@ python3 scripts/omc_tdd_check.py --staged
 
 기존 work-lifecycle cohort v3는 두 opt-in 저장소에서 종료(`CLOSED`)됐고 보존·업데이트·재등록 전환을 기다립니다. 이전 `ACTIVE_NATURAL_OBSERVATION`은 역사적 상태이며, 새 roster·미래 T0·양쪽 활성화 전에는 수집 재개를 주장하지 않습니다. 다른 제품 효과 연구·실험 lane은 승인되지 않았으며 구현·테스트 통과를 제품 가치로 승격하지 않습니다.
 
-## 다음 제품 우선순위
+## 당시 제품 우선순위
 
 Evidence A는 기존 v2/v3 원장을 보존하고 소급 연결하지 않습니다. 재등록 대상은 ai-cs·sixshop3-storefront-fe 두 곳뿐입니다. 핵심 지표는 `review_count`, `review_churn`, `review_stale_count`, `correction_after_approved_review`이며, `30 attributable candidate·5 correction` 전에는 `INSUFFICIENT_SAMPLE`만 보고합니다. 재작업 감소와 안전성 비열화를 검증할 Evidence B는 별도 비교 설계·승인이 필요한 후속 단계입니다.
 
@@ -511,7 +483,7 @@ WeeklyKPI bounded local dashboard는 스킬 구현 전 `LOCAL_DISCOVERY_PROTOTYP
 
 v3 `run-codex-sidecar`는 `--registration`이 필수이며, 등록된 실행 키·저장소·작업·요청과 repository-signed executor-start를 실행 전에 검증합니다. 모집단은 세션 디렉터리를 기준으로 대조하며 start capture가 없는 세션은 조용히 제외하지 않고 `OBSERVATION_INCONCLUSIVE`로 차단합니다. 과거 세션도 관찰 구간 밖임을 확인할 유효 start capture가 없으면 같은 제한이 적용됩니다.
 
-v3 collector·evaluator는 artifact를 한 번 읽고 크기·해시를 검증한 동일 바이트만 사용합니다. 손상된 영수증·artifact·JSON 인코딩과 잘못된 분류 타입은 구조화된 실패로 반환합니다. 현재 검증은 로컬 회귀 테스트이며 실제 Codex smoke·자연 작업 표본·제품 효과의 근거는 아닙니다. 다음 준비 항목은 [로드맵의 Real-use Product Observation](docs/automatic_model_routing_roadmap.md#real-use-product-observation)을 따릅니다.
+v3 collector·evaluator는 artifact를 한 번 읽고 크기·해시를 검증한 동일 바이트만 사용합니다. 손상된 영수증·artifact·JSON 인코딩과 잘못된 분류 타입은 구조화된 실패로 반환합니다. 현재 검증은 로컬 회귀 테스트이며 실제 Codex smoke·자연 작업 표본·제품 효과의 근거는 아닙니다. 다음 준비 항목은 [로드맵의 Real-use Product Observation](docs/automatic_model_routing_roadmap.md)을 따릅니다.
 
 Product Value 결과는 두 판정을 분리합니다.
 
@@ -567,3 +539,5 @@ python3 scripts/omc.py skill-cohort record-followup --target /path/to/project --
 
 `product-value-*`는 원본 키트에서 실행합니다. 이들 명령은 OMC 자체를 검증하는 내부 research 명령입니다. 기존 자동화와 호환되도록 직접 호출은 유지하지만 루트 `--help`의 일반 사용 목록에는 노출하지 않습니다.
 이 research 실행은 일반 개발 작업의 완료율·사용자 마찰 관찰 표본에 포함하지 않습니다.
+
+</details>

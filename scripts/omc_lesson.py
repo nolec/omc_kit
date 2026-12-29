@@ -1395,7 +1395,15 @@ def _experience_evidence(root, data, paths):
     target = set(_experience_terms(view["target"] + " " + view["action"]))
     expected = set(_experience_terms(data.get("expected", data.get("basis", data.get("rule", "")))))
     outcome = set(_experience_terms(view["expected"] + " " + view["observed"]))
-    _experience_require(subject & target and expected & (outcome if data["reason"] == "unexpected" else outcome | target))
+    linked = subject & target
+    if not linked and data["reason"] == "prevention" and data["kind"] == "lesson":
+        # A command-style target can name the file rather than the behavior.
+        # Require the exact file and two independent expected-result terms.
+        named = set(view["target"].split())
+        anchors = subject & set(_experience_terms(view["expected"])) & set(_experience_terms(data["prevented"]))
+        linked = (bool(named.intersection(paths))
+                  and len({term for term in anchors if term.isalpha() and term not in target}) >= 2)
+    _experience_require(linked and expected & (outcome if data["reason"] == "unexpected" else outcome | target))
     if data["reason"] != "repeat":
         return row
     # Separate failed observations must precede the passing check. Replayed
@@ -1572,6 +1580,11 @@ def _experience_proposal_check(root, args, data):
 
 
 def _experience_propose(root, args, data):
+    # Canonicalize once for preview, locked recheck, publication and readback.
+    if data.get("kind") == "lesson" and isinstance(data.get("tags"), list):
+        tags = data["tags"]
+        _experience_require(1 <= len(tags) <= 64)
+        data = dict(data, tags=", ".join(_experience_clean(tag) for tag in tags))
     preview = _experience_proposal_check(root, args, data)
     if args.approve is None:
         return preview

@@ -901,6 +901,35 @@ def _extract_agents_omc_block(template_text: str) -> str:
     return template_text.rstrip() + "\n"
 
 
+def _append_experience_guidance(dst: Path, template: Path, *, check_only=False) -> None:
+    """Opt in to the two current routing rules without replacing host instructions."""
+    def reject():
+        raise ValueError("manifest_policy_error:review AGENTS.md experience guidance manually")
+    if dst.is_symlink() or not dst.is_file() or dst.stat().st_nlink != 1:
+        reject()
+    rules = [line for line in template.read_text(encoding="utf-8").splitlines()
+             if line.startswith("- ") and ("omc_lesson.py recall" in line or "state verification record --stdin" in line)]
+    if len(rules) != 2:
+        reject()
+    original = dst.read_bytes()
+    text = original.decode("utf-8")
+    block = "\n".join(rules)
+    if block in text:
+        return
+    if "omc_lesson.py recall" in text or "state verification record --stdin" in text:
+        reject()
+    if check_only:
+        return
+    # A concurrent replacement must never redirect a write to a different file.
+    with tempfile.TemporaryDirectory(dir=dst.parent) as folder:
+        staged = Path(folder) / dst.name
+        staged.write_bytes(original + ("\n\n## 작업별 경험 조회와 검증 메모\n\n" + block + "\n").encode())
+        staged.chmod(stat.S_IMODE(dst.stat().st_mode))
+        if dst.is_symlink() or dst.stat().st_nlink != 1 or dst.read_bytes() != original:
+            reject()
+        staged.replace(dst)
+
+
 def _merge_agents_template(dst: Path, omc_block: str) -> None:
     omc_block = omc_block.rstrip() + "\n"
     if not dst.exists():
@@ -1195,6 +1224,8 @@ def _main() -> int:
     wip_notice = ap.add_mutually_exclusive_group()
     wip_notice.add_argument("--with-wip-notice", dest="wip_notice", action="store_true", default=None)
     wip_notice.add_argument("--without-wip-notice", dest="wip_notice", action="store_false")
+    ap.add_argument("--with-experience-guidance", action="store_true",
+                    help="Append task recall and verification routes to an existing AGENTS.md on explicit reinstall.")
     ap.add_argument("--with-omc-workflow", action="store_true", help="Install standalone OMC workflow skills and prompt generation.")
     ap.add_argument("--with-omc-autopilot", action="store_true", help="Install the autopilot skill, workflow and automation scripts.")
     ap.add_argument("--with-omc-benchmark", action="store_true", help="Install the optional omc-benchmark skill.")
@@ -1242,6 +1273,10 @@ def _main() -> int:
     reinstall = (tgt / INSTALL_RECEIPT).is_file()
     deleted_host_docs = git_deleted_host_docs(tgt) if reinstall else set()
     templates = _templates_root(source_kit)
+    if args.with_experience_guidance:
+        if auto_update or not reinstall or "AGENTS.md" in deleted_host_docs:
+            ap.error("--with-experience-guidance requires an explicit reinstall and existing AGENTS.md")
+        _append_experience_guidance(tgt / "AGENTS.md", templates / "AGENTS.md", check_only=True)
     global _INSTALL_POLICY_ROOT, _INSTALL_POLICY_MANIFEST
     manifest_started = time.perf_counter()
     migrate_tasks = force and migrate_shared_tasks
@@ -1343,7 +1378,11 @@ def _main() -> int:
         _handled.add("AGENTS.md")
         agents_dst = tgt / "AGENTS.md"
         if reinstall and (agents_dst.exists() or agents_dst.is_symlink()):
-            _retain_existing_host_output(agents_dst, install_manifest)
+            if args.with_experience_guidance:
+                _append_experience_guidance(agents_dst, agents_tpl)
+                _register_preserved_output(agents_dst)
+            else:
+                _retain_existing_host_output(agents_dst, install_manifest)
         else:
             agents_block = _extract_agents_omc_block(agents_tpl.read_text(encoding="utf-8"))
             _merge_agents_template(agents_dst, agents_block)
