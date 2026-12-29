@@ -239,7 +239,11 @@ WIP 저장 경고는 검증 메모와 Pipeline 상세 조회의 `next`를 따릅
 
 </details>
 
-## 선택 설치
+## 현재 지원 범위
+
+기본 설치에서 Codex로 작업 인계, 교훈 검색과 QA를 요청할 수 있습니다. OMC 단독 작업 흐름과 출하 후보 검사는 아래 옵션으로 추가합니다. 연구용 명령은 [로드맵](#로드맵)의 접힌 기록에 따로 정리했습니다.
+
+### 선택 설치
 
 **Kit 루트**에서 `python3 scripts/install.py --target "$target"` 뒤에 필요한 옵션을 붙입니다. 모든 옵션과 의존 관계는 [설치 가이드](docs/next_project_pack.md#선택-설치)와 `python3 scripts/install.py --help`에서 확인하세요.
 
