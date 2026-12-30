@@ -39,6 +39,9 @@ def register(sub):
     actions = parser.add_subparsers(dest="action", required=True)
     record = actions.add_parser("record")
     record.add_argument("--stdin", action="store_true", required=True)
+    approval = record.add_mutually_exclusive_group()
+    approval.add_argument("--preview", action="store_true")
+    approval.add_argument("--expect", metavar="DIGEST")
     show = actions.add_parser("show")
     show.add_argument("--ref", required=True)
     find = actions.add_parser("find")
@@ -243,7 +246,7 @@ def same_scope(a, b):
     )
 
 
-def git_private(root, names=()):
+def git_private(root, names=(), *, area=FOLDER):
     """Check both already visible JSON and each prospective path without editing Git."""
     from omc_state import _status_git, _status_git_env
     try:
@@ -256,16 +259,16 @@ def git_private(root, names=()):
             if os.path.lexists(root / ".git") or not repo.stderr.startswith(b"fatal: not a git repository"):
                 return False
             # Keep new files private if Git is initialized later.
-            rules = root / FOLDER / ".gitignore"
+            rules = root / area / ".gitignore"
             return (not rules.is_symlink() and rules.is_file() and rules.stat().st_size < 1024
                     and rules.read_bytes() == b"/*.json\n/.gitignore\n")
         if repo.stdout.strip() != b"true":
             return False
         visible = _status_git(root, env, "ls-files", "--cached", "--others",
-                              "--exclude-standard", "-z", "--", str(FOLDER))
+                              "--exclude-standard", "-z", "--", str(area))
         if visible.returncode or any(p.endswith(b".json") for p in visible.stdout.split(b"\0")):
             return False
-        return all(_status_git(root, env, "check-ignore", "-q", "--", str(FOLDER / n)).returncode == 0
+        return all(_status_git(root, env, "check-ignore", "-q", "--", str(area / n)).returncode == 0
                    for n in names)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -275,10 +278,20 @@ def marker_name(parent, child):
     return f"{parent}.{child}.corrected.json"
 
 
-def record(root, folder, read):
+def record(root, folder, read, *, preview=False, expect=None):
     raw = sys.stdin.buffer.read(8193)
     require(len(raw) <= 8192)
     data = decode_object(raw.decode())
+    if preview:
+        return record_data(root, folder, read, data, preview=True)
+    with lesson._experience_writer(root):
+        return record_data(root, folder, read, data, expect=expect)
+
+
+def record_data(root, folder, read, data, *, preview=False, expect=None, reserved=None):
+    require(folder == root / FOLDER and folder.resolve() == folder)
+    if reserved is not None:
+        require(valid_id(reserved) and expect is not None and not preview and "supersedes" not in data)
     validate(data)
     parent = data.get("supersedes")
     if parent:
@@ -302,7 +315,17 @@ def record(root, folder, read):
     else:
         files = {name: fingerprint(name) for name in data.get("paths", [])}
         evidence = fingerprint(data["evidence_ref"]) if "evidence_ref" in data else None
-    key = uuid.uuid4().hex
+    if preview or expect is not None:
+        require(not parent and files and data["source"] == "agent_observed"
+                and data["environment"] != "unknown" and data["result"] == "passed"
+                and "observed_at" in data)
+        observed = datetime.fromisoformat(data["observed_at"].replace("Z", "+00:00"))
+        require(observed <= datetime.now(timezone.utc))
+        stamp = lesson._record_digest(["observation-v1", str(root), data, files, evidence])
+        if preview:
+            return {"status": "preview", "digest": stamp}
+        require(expect == stamp)
+    key = reserved or uuid.uuid4().hex
     note = dict(schema_version=2, id=key, created_at=datetime.now(timezone.utc).isoformat(),
                 report=data, files=files, evidence_sha256=evidence)
     old = os.umask(0o077)
@@ -960,7 +983,8 @@ def run(args, read):
                 result = reports.find(args.session_id, args.all)
         elif args.action == "record":
             require(folder.resolve() == folder)
-            result = record(root, folder, read)
+            result = record(root, folder, read, preview=getattr(args, "preview", False),
+                            expect=getattr(args, "expect", None))
         else:
             index = NoteIndex(root, read)
             result = index.show(args.ref) if args.action == "show" else index.find(args)
@@ -974,6 +998,8 @@ def run(args, read):
         print(result["error"], file=sys.stderr)
     elif pipeline:
         history.display(result)
+    elif args.action == "record" and result["status"] == "preview":
+        print(result["digest"])
     elif args.action == "record":
         print(result["ref"])
     else:
