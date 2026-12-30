@@ -1490,6 +1490,33 @@ def _focus_reviewable(meta, detail):
     return True
 
 
+# Scope is useful for retrieval, but a name alone does not describe a failure.
+# Keep known product phrases explicit: title case also occurs in "Rate Limit".
+_FOCUS_PRODUCT = re.compile(
+    r"(?<![a-z0-9_])(?:ai[\s_-]+agent|order[\s_-]+manager|market[\s_-]+reasoning[\s_-]+engine)(?![a-z0-9_])",
+    re.I,
+)
+_FOCUS_FILE = re.compile(
+    r"(?<![\w-])(?:[\w.-]+/)*([\w-]+)(?:\.[\w-]+)*"
+    r"\.(?:[cm]?[jt]sx?|py|java|kt|swift|go|rs|vue|css|json|md|sh)(?![a-zA-Z0-9_])",
+    re.I,
+)
+_FOCUS_SYMPTOM = re.compile(
+    r"(?<![가-힣])(?:새\s+결과|결과\s+이동|타이핑\s+종료)"
+    r"(?=(?:에서|으로|이|가|을|를|은|는|에|의|와|과|후)?(?:[^가-힣]|$))"
+)
+_FOCUS_UI = {"버튼", "화면", "영역", "컴포넌트", "패널", "입력창"}
+_FOCUS_STYLE = {"색상", "배경색", "폰트", "글꼴", "스타일", "테두리"}
+
+
+def _focus_phrases(text):
+    return {" ".join(m.group().split()) for m in _FOCUS_SYMPTOM.finditer(text)}
+
+
+def _focus_products(text):
+    return {re.sub(r"[\s_-]+", " ", m.group().casefold()) for m in _FOCUS_PRODUCT.finditer(text)}
+
+
 def _focus_score(query, paths, meta, detail):
     """Score only primary fields. Preserve raw symbol boundaries before tokenization."""
     if meta.get("match") == "reference":
@@ -1502,11 +1529,30 @@ def _focus_score(query, paths, meta, detail):
                 and ("_" in t or re.search(r"[a-z][A-Z]|[A-Za-z]\d", t))}
     def codes(value):
         return set(re.findall(r"(?<![A-Za-z0-9_])[A-Z]{2,8}\d{3,8}(?![A-Za-z0-9_])", value))
-    exact = (symbols(query) & symbols(text)) | (codes(query) & codes(text))
-    hit = _focus_terms(query) & _focus_terms(text)
+    query, text = (unicodedata.normalize("NFKC", value) for value in (query, text))
+    stems = {unicodedata.normalize("NFKC", Path(p).stem).casefold() for p in paths}
+    stems.update(m[1].casefold() for m in _FOCUS_FILE.finditer(query))
+    query = _FOCUS_FILE.sub(" ", query)
+    product = _focus_products(query) & _focus_products(text)
+    query, text = _FOCUS_PRODUCT.sub(" ", query), _FOCUS_PRODUCT.sub(" ", text)
+    shared = symbols(query) & symbols(text)
+    # Only an explicitly typed identifier can be exact. A component mentioned
+    # in a longer request is context, not evidence of the requested behaviour.
+    components = {w.casefold() for w in re.findall(r"\b[A-Z][a-z]+(?:[A-Z][a-z]+)+\b", query)}
+    scoped = (stems | shared) & {w.casefold() for w in re.findall(r"[A-Za-z0-9_]+", text)}
+    exact = (shared - components) | (codes(query) & codes(text))
+    if query.strip().casefold() in shared and not query.strip().endswith(("Panel", "Drawer", "View")):
+        exact.add(query.strip().casefold())
+    terms = _focus_terms(query)
+    hit = terms & _focus_terms(text)
     path_match = bool(set(paths).intersection(detail.get("paths", [])))
     if exact:
         return (3, len(exact))
+    if terms & _FOCUS_STYLE and not hit & _FOCUS_STYLE:
+        return None
+    phrases = _focus_phrases(query) & _focus_phrases(text)
+    if phrases:
+        return (2 if path_match or scoped or product else 1, len(phrases) + len(hit - _FOCUS_UI))
     # Count independent clues, not multiple parts of one composite identifier.
     def independent(s):
         words = set()
@@ -1519,9 +1565,11 @@ def _focus_score(query, paths, meta, detail):
 
     anchors = independent(" ".join(str(detail.get(k, "")) for k in ("title", "tags", "decision")))
     weak = {"파일", "데이터", "테스트", "경로", "요청", "형식", "사용자", "시각", "시도", "제한", "출력", "호출", "상위", "하위", "임시"}
-    if path_match and strong - weak:
+    if not strong - weak - _FOCUS_UI:
+        return None
+    if path_match or scoped:
         return (2, len(strong))
-    if len(strong) >= 2 and strong - weak and (any(re.fullmatch(r"[a-z][a-z0-9]{2,}", w) for w in strong)
+    if len(strong) >= 2 and (product or any(re.fullmatch(r"[a-z][a-z0-9]{2,}", w) for w in strong)
                              or (strong & anchors and any(len(w) >= 3 for w in strong))
                              or len(strong & anchors) >= 2):
         return (1, len(strong))
@@ -1530,7 +1578,7 @@ def _focus_score(query, paths, meta, detail):
 
 def _focus_view(result, args, paths, stamp, ranked, historical):
     _experience_require(not args.wip)
-    query = " ".join([args.query or "", *(Path(p).stem for p in paths)])
+    query = args.query or ""
     choices = []
     excluded = 0
     for origin, group in (("regular", ranked), ("history", historical)):
