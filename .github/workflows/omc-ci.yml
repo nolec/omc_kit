@@ -1,6 +1,12 @@
 name: OMC CI
 
 on:
+  workflow_dispatch:
+    inputs:
+      parallel:
+        description: Run unit tests in two shards and verify their combined coverage
+        type: boolean
+        default: false
   push:
     branches: ["**"]
   pull_request:
@@ -101,22 +107,8 @@ jobs:
             command -v "$cli"
           done
 
-      # The evidence validator rejects the system temporary directory.
-      - name: Run unit tests (shell-independent)
-        run: |
-          base=$(mktemp -d "$HOME/omc-ci.XXXXXXXX")
-          python3 -m pytest scripts/ -q --basetemp "$base/tests" \
-            --ignore=scripts/test_omc_native_red_evidence.py \
-            --ignore=scripts/test_omc_native_command.py \
-            --ignore=scripts/test_omc_validation_command.py \
-            --ignore=scripts/test_omc_pipeline_history.py \
-            --ignore=scripts/test_omc_termination_observer.py \
-            --ignore=scripts/test_omc_prompt_inject.py \
-            --ignore=scripts/test_omc_pipeline_check_exit.py \
-            --ignore=scripts/test_omc_post_file_check.py \
-            --ignore=scripts/test_omc_pipeline_check_gemini.py
-
       - name: OMC TDD Gate (omc_tdd_check)
+        id: tdd
         shell: bash
         env:
           OMC_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -149,6 +141,45 @@ jobs:
           fi
 
           python3 scripts/omc_tdd_check.py --base "$OMC_TDD_BASE"
+
+      # The evidence validator rejects the system temporary directory.
+      - name: Run pytest unit tests (shell-independent)
+        # Preserve full diagnostics even if the independent TDD check failed.
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.parallel) && !cancelled() && (success() || steps.tdd.outcome == 'failure') }}
+        run: |
+          base=$(mktemp -d "$HOME/omc-ci.XXXXXXXX")
+          python3 -B scripts/omc_test_suite.py ci-full unit "$base/unit" scripts/ -q \
+            --ignore=scripts/test_omc_native_red_evidence.py \
+            --ignore=scripts/test_omc_native_command.py \
+            --ignore=scripts/test_omc_validation_command.py \
+            --ignore=scripts/test_omc_pipeline_history.py \
+            --ignore=scripts/test_omc_termination_observer.py \
+            --ignore=scripts/test_omc_prompt_inject.py \
+            --ignore=scripts/test_omc_pipeline_check_exit.py \
+            --ignore=scripts/test_omc_post_file_check.py \
+            --ignore=scripts/test_omc_pipeline_check_gemini.py
+
+      - name: Collect full unit inventory
+        if: github.event_name == 'workflow_dispatch' && inputs.parallel
+        run: |
+          base=$(mktemp -d "$HOME/omc-ci.XXXXXXXX")
+          python3 -B scripts/omc_test_suite.py ci-preflight "$base/unit"
+          echo "REPORT=$base/unit/ci.json" >> "$GITHUB_ENV"
+          echo "JSON_SHA=$(sha256sum "$base/unit/ci.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Upload CI evidence
+        if: github.event_name == 'workflow_dispatch' && inputs.parallel
+        uses: actions/upload-artifact@v4
+        id: evidence
+        with:
+          name: ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          path: ${{ env.REPORT }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Bind evidence ${{ steps.evidence.outputs.artifact-id }} ${{ env.JSON_SHA }}
+        if: github.event_name == 'workflow_dispatch' && inputs.parallel
+        run: test -s "$REPORT"
 
   native:
     name: Native validation (Jest and Chromium)
@@ -183,7 +214,8 @@ jobs:
 
       - name: Run native validation tests
         run: |
-          python3 -m pytest -q \
+          base=$(mktemp -d "$RUNNER_TEMP/omc-ci.XXXXXXXX")
+          python3 -B scripts/omc_test_suite.py ci-full native "$base/native" -q \
             scripts/test_omc_native_red_evidence.py \
             scripts/test_omc_native_command.py \
             scripts/test_omc_validation_command.py \
@@ -208,10 +240,134 @@ jobs:
       # Darwin ABI and Bash-compatible sh are required by these fixtures.
       - name: Run shell-dependent tests
         run: |
-          python3 -m pytest \
+          base=$(mktemp -d "$RUNNER_TEMP/omc-ci.XXXXXXXX")
+          python3 -B scripts/omc_test_suite.py ci-full shell "$base/shell" \
             scripts/test_omc_termination_observer.py \
             scripts/test_omc_prompt_inject.py \
             scripts/test_omc_pipeline_check_exit.py \
             scripts/test_omc_post_file_check.py \
             scripts/test_omc_pipeline_check_gemini.py \
             -v
+
+  g1:
+    name: Unit g1
+    if: github.event_name == 'workflow_dispatch' && inputs.parallel
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CI dependencies
+        run: python3 -m pip install -r scripts/requirements-ci.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install executor CLIs for discovery and dry runs
+        run: |
+          npm install -g @openai/codex@0.57.0 @anthropic-ai/claude-code@2.0.31 @google/gemini-cli@0.16.0
+          for cli in codex claude gemini; do
+            command -v "$cli"
+          done
+
+      - name: Run independent collection and assigned tests
+        run: |
+          base=$(mktemp -d "$HOME/omc-ci.XXXXXXXX")
+          python3 -B scripts/omc_test_suite.py ci-shard g1 "$base/group"
+          echo "REPORT=$base/group/ci.json" >> "$GITHUB_ENV"
+          echo "JSON_SHA=$(sha256sum "$base/group/ci.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Upload CI evidence
+        uses: actions/upload-artifact@v4
+        id: evidence
+        with:
+          name: ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          path: ${{ env.REPORT }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Bind evidence ${{ steps.evidence.outputs.artifact-id }} ${{ env.JSON_SHA }}
+        run: test -s "$REPORT"
+
+
+  g2:
+    name: Unit g2
+    if: github.event_name == 'workflow_dispatch' && inputs.parallel
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CI dependencies
+        run: python3 -m pip install -r scripts/requirements-ci.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install executor CLIs for discovery and dry runs
+        run: |
+          npm install -g @openai/codex@0.57.0 @anthropic-ai/claude-code@2.0.31 @google/gemini-cli@0.16.0
+          for cli in codex claude gemini; do
+            command -v "$cli"
+          done
+
+      - name: Run independent collection and assigned tests
+        run: |
+          base=$(mktemp -d "$HOME/omc-ci.XXXXXXXX")
+          python3 -B scripts/omc_test_suite.py ci-shard g2 "$base/group"
+          echo "REPORT=$base/group/ci.json" >> "$GITHUB_ENV"
+          echo "JSON_SHA=$(sha256sum "$base/group/ci.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Upload CI evidence
+        uses: actions/upload-artifact@v4
+        id: evidence
+        with:
+          name: ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          path: ${{ env.REPORT }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Bind evidence ${{ steps.evidence.outputs.artifact-id }} ${{ env.JSON_SHA }}
+        run: test -s "$REPORT"
+
+
+  judge:
+    name: Verify parallel unit coverage
+    if: github.event_name == 'workflow_dispatch' && inputs.parallel
+    needs: [test, g1, g2]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CI dependencies
+        run: python3 -m pip install -r scripts/requirements-ci.txt
+
+      - name: Verify execution, partition and artifact identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/omc_test_suite.py ci-judge

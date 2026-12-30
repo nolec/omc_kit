@@ -7,10 +7,14 @@ CLI stdout is one final JSON object and progress goes to stderr.
 from __future__ import annotations
 
 import argparse
+import ast
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import math
+import platform
+import re
 import os
 from pathlib import Path
 import shlex
@@ -32,12 +36,68 @@ _SPAWNING = 0
 _DEFERRED_DEADLINE = None
 
 
+_CI = None
+
+
+def pytest_addoption(parser):
+    parser.addoption("--omc-ci-report", default=None)
+    parser.addoption("--omc-ci-selection", default=None)
+
+
+def pytest_itemcollected(item):
+    if _CI is not None:
+        _CI["collected"].append(ci_id(item.nodeid))
+
+
+def pytest_collection_modifyitems(items):
+    """Stabilize only the unsorted rglob parameters, before any shard filtering."""
+    if _CI is None:
+        return
+    prefix = "scripts/test_omc_macos_compat.py::test_no_mktemp_suffix_in_sh["
+    positions = [i for i, item in enumerate(items) if item.nodeid.startswith(prefix)]
+    if not positions:
+        return
+    ordered = sorted((items[i] for i in positions), key=lambda item: item.nodeid)
+    ids = [ci_id(item.nodeid) for item in ordered]
+    validate_selection(ids)
+    members = set(ids)
+    raw = _CI["collected"]
+    slots = [i for i, node in enumerate(raw) if node in members]
+    require_ci(len(slots) == len(ids) and {raw[i] for i in slots} == members,
+               "shell parameter collection drift")
+    _CI["discovery_digest"] = digest(raw)
+    for slot, node in zip(slots, ids):
+        raw[slot] = node
+    for position, item in zip(positions, ordered):
+        items[position] = item
+
+
+def pytest_collectreport(report):
+    if _CI is not None and report.skipped:
+        _CI["collection_skips"].append(digest([report.nodeid, str(report.longrepr)]))
+
+
+def pytest_deselected(items):
+    if _CI is not None:
+        _CI["deselected"] += len(items)
+
+
 def pytest_runtest_logreport(report):
+    if _CI is not None:
+        _CI["reports"].append(dict(nodeid=ci_id(report.nodeid), when=report.when,
+            outcome=report.outcome, xfail=hasattr(report, "wasxfail"), seconds=report.duration,
+            reason=skip_digest(report.longrepr) if report.skipped else None))
+        return
     _REPORTS.append({'nodeid': report.nodeid, 'when': report.when,
                      'outcome': report.outcome, 'xfail': hasattr(report, 'wasxfail')})
 
 
 def pytest_sessionfinish(session, exitstatus):
+    if _CI is not None:
+        _CI.update(selected=[ci_id(item.nodeid) for item in session.items], exit_code=int(exitstatus))
+        with Path(session.config.getoption("omc_ci_report")).open("x") as f:
+            json.dump(_CI, f)
+        return
     dest = os.environ.get('OMC_SUITE_REPORT')
     if dest:
         Path(dest).write_text(json.dumps({'selected': [i.nodeid for i in session.items],
@@ -235,6 +295,11 @@ def _environment(report):
     return env
 
 
+def validate_selection(selected):
+    if not selected or len(set(selected)) != len(selected):
+        raise ValueError('empty_or_duplicate_selection')
+
+
 def call_pytest(root, folder, nodes, *, timeout, collect=False):
     folder.mkdir(parents=True, exist_ok=False)
     report = folder / 'native.json'
@@ -267,8 +332,7 @@ def call_pytest(root, folder, nodes, *, timeout, collect=False):
         raise ValueError('pytest_failed_or_timeout:' + str(folder))
     native = json.loads(report.read_text())
     selected = native['selected']
-    if not selected or len(set(selected)) != len(selected):
-        raise ValueError('empty_or_duplicate_selection')
+    validate_selection(selected)
     if not collect:
         if selected != nodes:
             raise ValueError('execution_selection_changed')
@@ -281,14 +345,17 @@ def call_pytest(root, folder, nodes, *, timeout, collect=False):
 
 
 def pytest_configure(config):
+    global _CI
+    if config.getoption("omc_ci_report", default=None):
+        _CI = dict(collected=[], reports=[], collection_skips=[], deselected=0)
+        return
     nodes = os.environ.get('OMC_SUITE_NODES')
     if nodes:
         config.args[:] = json.loads(Path(nodes).read_text())
 
 
 def partition(selected, fast_files):
-    if len(set(selected)) != len(selected) or not selected:
-        raise ValueError('empty_or_duplicate_selection')
+    validate_selection(selected)
     if len(set(fast_files)) != len(fast_files):
         raise ValueError('duplicate_fast_file')
     for file in fast_files:
@@ -455,5 +522,379 @@ def main(argv=None):
     return 0 if state['status'] in ('passed', 'measured', 'inventoried') else 1
 
 
+# CI uses the workflow's complete selectors, never the local ship marker filter.
+_NATIVE = tuple("scripts/test_omc_" + name + ".py" for name in
+                ("native_red_evidence", "native_command", "validation_command", "pipeline_history"))
+_SHELL = tuple("scripts/test_omc_" + name + ".py" for name in
+               ("termination_observer", "prompt_inject", "pipeline_check_exit",
+                "post_file_check", "pipeline_check_gemini"))
+CI_ARGS = {"unit": ("scripts/", "-q", *("--ignore=" + p for p in _NATIVE + _SHELL)),
+           "native": ("-q", *_NATIVE), "shell": (*_SHELL, "-v")}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def ci_id(node):
+    # Only these two reviewed parameters represent the running interpreter.
+    # Preserve both suffix variants and all literal python/python3 cases.
+    case = "scripts/test_omc_native_command.py::test_home_existing_paths_and_interpreters_survive"
+    for suffix in ("", " 2>&1"):
+        if node == f"{case}[{suffix}-{sys.executable}]":
+            node = f"{case}[{suffix}-<sys.executable>]"
+            break
+    return node.split("::", 1)[0] + "::" + digest(node)
+
+
+def require_ci(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+CI_MANIFEST = Path(".github/ci_inventory.json")
+
+
+def skip_digest(reason):
+    # pytest exposes (path, line, reason). File identity is already in the node.
+    message = reason[-1] if isinstance(reason, tuple) else str(reason)
+    return digest(message.removeprefix("Skipped: "))
+
+
+def file_inventory(nodes):
+    validate_selection(nodes)
+    files = {}
+    for node in nodes:
+        path, _ = node.split("::", 1)
+        files.setdefault(path, []).append(node)
+    return {path: [len(ids), digest(sorted(ids))] for path, ids in sorted(files.items())}
+
+
+def check_files(selected, expected):
+    actual = file_inventory(selected)
+    changed = sorted(k for k in set(actual) | set(expected) if actual.get(k) != expected.get(k))
+    if changed:
+        names = [safe_path(path) for path in changed[:10]]
+        raise ValueError("review CI inventory change: " + ", ".join(names))
+
+
+def safe_path(path):
+    return path if re.fullmatch(r"scripts/[a-zA-Z0-9_./-]+[.]py", path) else digest(path)
+
+
+def check_skips(report, allowed):
+    require_ci(not report["collection_skips"], "unapproved module skip")
+    for row in report["reports"]:
+        if row["outcome"] == "skipped":
+            rule = allowed.get(row["nodeid"])
+            require_ci(rule == [row["when"], row["reason"]],
+                       "unapproved skip: " + row["nodeid"])
+
+
+def runtime_identity():
+    from importlib.metadata import version
+    files = [Path(__file__), CI_MANIFEST, Path(".github/workflows/omc-ci.yml"),
+             Path("scripts/requirements-ci.txt"), Path("scripts/requirements-plan-benchmark.txt")]
+    return dict(os=sys.platform, arch=platform.machine(), python=platform.python_version(),
+                pytest=version("pytest"), files={p.name: _hash(p) for p in files})
+
+
+def ci_inventory(report):
+    selected = report["selected"]
+    validate_selection(selected)
+    require_ci(report["exit_code"] == 0 and report["deselected"] == 0
+               and sorted(selected) == sorted(report["collected"]), "invalid CI collection")
+    return digest([selected, report["collection_skips"]])
+
+
+def ci_results(report, *, required=None):
+    require_ci(report["exit_code"] == 0 and report["deselected"] == 0, "unsuccessful job")
+    phases = {node: [] for node in report["selected"]}
+    require_ci(phases and len(phases) == len(report["selected"]), "empty or duplicate CI selection")
+    for row in report["reports"]:
+        node, seconds = row["nodeid"], row["seconds"]
+        require_ci(node in phases and row["xfail"] is False and row["outcome"] in ("passed","skipped")
+                   and isinstance(seconds, (int,float)) and math.isfinite(seconds) and seconds >= 0,
+                   "invalid CI outcome")
+        skipped = row["outcome"] == "skipped"
+        reason = row["reason"]
+        require_ci((isinstance(reason,str) and re.fullmatch("[0-9a-f]{64}",reason))
+                   if skipped else reason is None, "invalid skip reason")
+        phases[node].append((row["when"], row["outcome"], reason))
+    require_ci([r["nodeid"] for r in report["reports"] if r["when"] == "setup"]
+               == report["selected"], "execution order changed")
+    require_ci(any(r["when"] == "call" and r["outcome"] == "passed"
+                   for r in report["reports"]), "all CI tests skipped")
+    for rows in phases.values():
+        expected = ["setup","teardown"] if rows and rows[0][1]=="skipped" else ["setup","call","teardown"]
+        require_ci([r[0] for r in rows] == expected and rows[-1][1]=="passed",
+                   "incomplete CI phases")
+    require_ci([row["nodeid"] for row in report["reports"]] ==
+               [node for node, events in phases.items() for _ in events], "CI event order changed")
+    if required is not None:
+        require_ci(all(required.get(node) == events for node, events in phases.items()),
+                   "required execution changed")
+    return phases
+
+
+def ci_compare(reference, assignments, groups, *, receipts, collection_only=False):
+    # Bind the caller's independently retrieved job IDs and content hashes, not
+    # job identifiers asserted by untrusted test output. No cross-attempt reuse.
+    expected_jobs = {reference["job"]: reference, **groups}
+    require_ci(set(receipts) == set(expected_jobs), "missing CI receipts")
+    job_ids = set()
+    for label, report in expected_jobs.items():
+        job_id, checksum = receipts[label]
+        require_ci(type(job_id) is int and job_id > 0 and job_id not in job_ids
+                   and checksum == digest(report), "invalid CI receipt")
+        job_ids.add(job_id)
+    plan_hash = digest(assignments)
+    manifest = json.loads(CI_MANIFEST.read_text())[reference["lane"]]
+    check_files(reference["selected"], manifest["files"])
+    check_skips(reference, manifest["skips"])
+    require_ci(reference["runtime"]["files"] == runtime_identity()["files"] and
+               reference["policy"] == digest([CI_ARGS, reference["runtime"]]), "stale CI policy")
+    # Reference comes from an independent, unsplit run. Never infer it from the shards.
+    require_ci(len(assignments) >= 2 and set(assignments)==set(groups), "missing CI job")
+    if collection_only:
+        require_ci(reference["job"] == "test" and not reference["reports"]
+                   and reference["execution_seconds"] == 0, "not an independent collection")
+        expected = None
+    else:
+        expected = ci_results(reference)
+    require_ci(ci_inventory(reference)==reference["inventory"], "reference drift")
+    seen = set()
+    files = set()
+    for job, nodes in assignments.items():
+        group = groups[job]
+        require_ci(group["plan"] == plan_hash, "assignment fingerprint changed")
+        owned = set(file_inventory(nodes))
+        require_ci(files.isdisjoint(owned), "split CI module")
+        files.update(owned)
+        require_ci(group["job"] == job and job != reference["job"] and
+                   all(group[k] == reference[k] for k in
+                       ("sha","run","attempt","lane","policy","runtime","inventory","collection_skips","collected")),
+                   "mixed CI provenance")
+        require_ci(nodes == group["selected"] and not seen.intersection(nodes), "assignment mismatch")
+        membership = set(nodes)
+        require_ci([n for n in reference["selected"] if n in membership] == nodes,
+                   "CI order changed")
+        if collection_only:
+            check_skips(group, manifest["skips"])
+            require_ci(group["before"] == reference["selected"] and
+                       group["excluded"] == [n for n in reference["selected"] if n not in membership],
+                       "filter mismatch")
+        ci_results(group, required=expected)
+        seen.update(nodes)
+    require_ci(seen == set(reference["selected"]), "missing tests")
+
+
+DOC_TESTS = (
+    "scripts/test_omc_current_state_evidence.py",
+    "scripts/test_automatic_model_routing_roadmap.py",
+    "scripts/test_omc_claude_incremental_value.py::test_runbook_and_current_docs_preserve_claim_boundaries",
+    "scripts/test_omc_version.py::test_readme_separates_agent_skill_workflow_from_research_cli",
+)
+
+
+def ci_docs():
+    # Advisory discovery only. Full CI always uses the complete original selection.
+    for path in sorted(Path("scripts").rglob("test_*.py")):
+        if path.as_posix() in DOC_TESTS:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "README.md" not in text:
+            continue
+        tree = ast.parse(text)
+        def references(node):
+            for item in ast.walk(node):
+                if isinstance(item, ast.BinOp) and isinstance(item.op, ast.Div):
+                    base, part = ast.unparse(item.left), item.right
+                elif isinstance(item, ast.Call) and item.args:
+                    base, part = ast.unparse(item.func).removesuffix(".joinpath"), item.args[-1]
+                else:
+                    continue
+                if (isinstance(part, ast.Constant) and part.value == "README.md" and
+                        (base in ("ROOT", "PROJECT_ROOT", "REPO_ROOT", "Path", "open")
+                         or base.endswith("parents[1]"))):
+                    return True
+            return False
+        aliases = {item.id for stmt in tree.body if isinstance(stmt, ast.Assign) and references(stmt)
+                   for item in stmt.targets if isinstance(item, ast.Name)}
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.name.startswith("test_"):
+                continue
+            key = f"{path}::{fn.name}"
+            if key not in DOC_TESTS and (references(fn) or any(
+                    isinstance(item, ast.Name) and item.id in aliases for item in ast.walk(fn))):
+                print("Review README test coverage:", key, file=sys.stderr)
+    return subprocess.call([sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider",
+                            "-q", *DOC_TESTS])
+
+
+
+def ci_assignment(nodes):
+    files = json.loads(CI_MANIFEST.read_bytes())["unit"]["parallel_g1"]
+    first, second = partition(nodes, files)
+    validate_selection(second)
+    return {"g1": first, "g2": second}
+
+
+def pytest_collection_finish(session):
+    if _CI is None or not session.config.getoption("omc_ci_selection"):
+        return
+    selection = json.loads(Path(session.config.getoption("omc_ci_selection")).read_text())
+    nodes = [ci_id(item.nodeid) for item in session.items]
+    require_ci(nodes == selection["before"], "pre-filter drift")
+    keep = set(selection["keep"])
+    _CI.update(before=nodes, excluded=[node for node in nodes if node not in keep])
+    session.items[:] = [item for item, node in zip(session.items, nodes) if node in keep]
+
+
+def ci_judge():
+    import io
+    import zipfile
+    env = os.environ
+    require_ci(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_JOB"] == "judge", "unexpected judge")
+    base = f"repos/{env['GITHUB_REPOSITORY']}/actions"
+    def get(path):
+        return subprocess.check_output(["gh", "api", base + path], timeout=90)
+
+    run = int(env["GITHUB_RUN_ID"])
+    attempt = int(env["GITHUB_RUN_ATTEMPT"])
+    page = json.loads(get(f"/runs/{run}/attempts/{attempt}/jobs?per_page=100"))
+    require_ci(page["total_count"] == len(page["jobs"]), "incomplete jobs")
+    reports, receipts = {}, {}
+    for label, name in (("test", "OMC TDD Gate (ubuntu)"), ("g1", "Unit g1"),
+                        ("g2", "Unit g2")):
+        job, = [j for j in page["jobs"] if j["name"] == name]
+        require_ci(job["conclusion"] == "success" and job["head_sha"] == env["GITHUB_SHA"]
+                   and job["run_id"] == run and job["run_attempt"] == attempt, "wrong source job")
+        step, = [x for x in job["steps"] if x["name"].startswith("Bind evidence ")]
+        binding = re.fullmatch(r"Bind evidence ([1-9][0-9]*) ([a-f0-9]{64})", step["name"])
+        require_ci(binding and step["conclusion"] == "success", "invalid binding")
+        endpoint = "/artifacts/" + binding[1]
+        info = json.loads(get(endpoint))
+        require_ci(info["name"] == f"ci-{run}-{attempt}-{label}" and info["workflow_run"]["id"] == run
+                   and not info["expired"] and info["size_in_bytes"] <= 32 << 20, "wrong artifact")
+        blob = get(endpoint + "/zip")
+        require_ci(info["digest"] == "sha256:" + hashlib.sha256(blob).hexdigest(), "ZIP mismatch")
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            require_ci(z.namelist() == ["ci.json"] and z.getinfo("ci.json").file_size <= 32 << 20,
+                       "invalid evidence archive")
+            raw = z.read("ci.json")
+        require_ci(hashlib.sha256(raw).hexdigest() == binding[2], "report changed")
+        report = reports[label] = json.loads(raw)
+        require_ci(report["job"] == label and report["sha"] == env["GITHUB_SHA"]
+                   and report["run"] == str(run) and report["attempt"] == str(attempt)
+                   and report["lane"] == "unit", "wrong report")
+        receipts[label] = job["id"], digest(report)
+    reference = reports.pop("test")
+    mapping = ci_assignment(reference["selected"])
+    ci_compare(reference, mapping, reports, receipts=receipts, collection_only=True)
+
+
+def ci_full(lane, folder, args, *, group=None, preflight=False):
+    if group is not None:
+        require_ci(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and lane == "unit" and group in ("g1", "g2"), "invalid shard job")
+    require_ci(tuple(args)==CI_ARGS[lane], "CI selector changed")
+    folder = Path(folder).resolve()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=False)
+    env = os.environ.copy()
+    for key in ("OMC_SUITE_NODES","OMC_SUITE_REPORT","PYTEST_ADDOPTS"):
+        env.pop(key, None)
+    context = {field:env[var] for field,var in
+               (("sha","GITHUB_SHA"),("run","GITHUB_RUN_ID"),("attempt","GITHUB_RUN_ATTEMPT"),("job","GITHUB_JOB"))}
+    expected_job = group or {"unit":"test", "native":"native", "shell":"test-shell"}[lane]
+    require_ci(all(context.values()) and context["job"] == expected_job,
+               "missing or inconsistent CI context")
+    if env.get("GITHUB_ACTIONS") == "true":
+        head = subprocess.check_output(["git","rev-parse","HEAD"], text=True).strip()
+        require_ci(head == context["sha"], "CI checkout mismatch")
+    runtime = runtime_identity()
+    context.update(lane=lane, runtime=runtime, policy=digest([CI_ARGS, runtime]))
+    manifest = json.loads(CI_MANIFEST.read_text())[lane]
+    def invoke(collect):
+        path = folder/("inventory.json" if collect else "execution.json")
+        cmd = [sys.executable,"-m","pytest","-p","scripts.omc_test_suite",
+               "--omc-ci-report",str(path),*args]
+        if collect:
+            cmd.append("--collect-only")
+        elif group:
+            cmd.append("--omc-ci-selection=" + str(folder/"selection.json"))
+        if lane=="unit":
+            cmd.extend(["--basetemp",str(folder/("collect-temp" if collect else "tests"))])
+        result = subprocess.run(cmd, env=env, capture_output=collect)
+        if collect and result.returncode:
+            output = (result.stdout + result.stderr).decode(errors="replace")
+            errors = sorted(set(re.findall(
+                r"(?m)^(?:E +|INTERNALERROR> +)?([A-Za-z]+(?:Error|Exception)):", output)))
+            modules = sorted(set(re.findall(r"ERROR collecting (scripts/[a-zA-Z0-9_./-]+[.]py)", output)))
+            print("CI collection failed", lane, result.returncode, modules[:5], errors[:5], file=sys.stderr)
+        require_ci(result.returncode == 0 and path.is_file(), "pytest failed: " + path.name)
+        return json.loads(path.read_text())
+    started = time.monotonic()
+    original = invoke(True)
+    inventory = ci_inventory(original)
+    check_files(original["selected"], manifest["files"])
+    check_skips(original, manifest["skips"])
+    if preflight:
+        require_ci(lane == "unit" and not group and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and not original["reports"]
+                   and runtime == runtime_identity(), "invalid independent collection")
+        original.update(context, inventory=inventory, collect_seconds=time.monotonic()-started,
+                        execution_seconds=0, image=env["ImageVersion"])
+        (folder/"ci.json").write_text(json.dumps(original))
+        return 0
+    if group:
+        mapping = ci_assignment(original["selected"])
+        (folder/"selection.json").write_text(json.dumps(
+            dict(before=original["selected"], keep=mapping[group])))
+    collected = time.monotonic()
+    run = invoke(False)
+    context.update(collect_seconds=collected-started, execution_seconds=time.monotonic()-collected)
+    if group:
+        other = "g2" if group == "g1" else "g1"
+        require_ci(run["before"] == original["selected"] and
+                   run["collected"] == original["collected"] and
+                   run["selected"] == mapping[group] and run["excluded"] == mapping[other],
+                   "shard coverage changed")
+        run["plan"] = digest(mapping)
+    else:
+        require_ci(inventory == ci_inventory(run), "CI collection changed")
+    run["image"] = os.getenv("ImageVersion")
+    phases = ci_results(run)
+    check_skips(run, manifest["skips"])
+    require_ci(runtime == runtime_identity(), "CI inputs changed during execution")
+    run.update(context, inventory=inventory)
+    totals = {}
+    for row in run["reports"]:
+        file = row["nodeid"].split("::",1)[0]
+        totals[file] = totals.get(file,0) + row["seconds"]
+    skipped = sum(any(r[1]=="skipped" for r in rows) for rows in phases.values())
+    lines = [f"OMC CI {lane}: {len(phases)} selected, {skipped} skipped, "
+             f"{len(run['collection_skips'])} collection skips. Inventory {inventory}",
+             f"Collection {context['collect_seconds']:.3f}s, execution {context['execution_seconds']:.3f}s"]
+    for file,seconds in sorted(totals.items(),key=lambda x:-x[1]):
+        safe = safe_path(file)
+        lines.append(f"    {seconds:.3f}s {safe}")
+    summary = "\n".join(lines)+"\n"
+    print(summary)
+    if env.get("GITHUB_STEP_SUMMARY"):
+        with open(env["GITHUB_STEP_SUMMARY"],"a") as f:
+            f.write(summary)
+    (folder/"ci.json").write_text(json.dumps(run))
+    return 0
+
+
 if __name__ == '__main__':
+    if sys.argv[1:] == ["ci-judge"]:
+        raise SystemExit(ci_judge())
+    if sys.argv[1:2] == ["ci-preflight"]:
+        raise SystemExit(ci_full("unit", sys.argv[2], CI_ARGS["unit"], preflight=True))
+    if sys.argv[1:] == ["ci-docs"]:
+        raise SystemExit(ci_docs())
+    if sys.argv[1:2] == ["ci-shard"]:
+        raise SystemExit(ci_full("unit", sys.argv[3], CI_ARGS["unit"], group=sys.argv[2]))
+    if sys.argv[1:2] == ["ci-full"]:
+        raise SystemExit(ci_full(sys.argv[2],sys.argv[3],sys.argv[4:]))
     raise SystemExit(main())
