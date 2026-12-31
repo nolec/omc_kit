@@ -2426,13 +2426,123 @@ def _capture_body(d, draft, files, target, job):
     return body
 
 
+def _completion_coverage(root, work_id, plan):
+    """Cross-check only the contract owned by this work. Never run a check."""
+    import omc_pipeline_guard as guard
+    import omc_verification as v
+    from omc_edit_resume import ENV, load
+    from omc_state import _status_read_bytes
+
+    raw = _status_read_bytes(guard._state_path(root), root)
+    if raw is None:
+        return True
+    state = v.decode_object(raw.decode())
+    sid = state.get("session_id")
+    if (state.get("owner_work_id") or sid) != work_id:
+        return True
+    required = state.get("required_checks", [])
+    if not required and not state.get("contract_confirmed") and not state.get("basis_sha256"):
+        return True
+    if (not state.get("contract_confirmed") or not isinstance(sid, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", sid)
+            or not isinstance(required, list) or not required
+            or len(required) != len(set(required)) or not set(required).issubset(plan)):
+        return False
+    folder = Path(load(root)["generation"]) if os.environ.get(ENV) else None
+    path = root / folder / "verification.json" if folder else root / ".omc/verification" / (sid + ".json")
+    if ".." in path.parts:
+        return False
+    raw = _status_read_bytes(path, root)
+    if raw is None:
+        return False
+    record = v.decode_object(raw.decode())
+    return (record.get("session_id") == sid
+            and not guard.approved_verification_problems(root, sid, state, record, path))
+
+
+def _completion_preview(root, args, data):
+    """One read-only final-answer decision. Never interpret this envelope as approval."""
+    check = _experience_require
+    check(args.approve is None and args.status is None and args.recover is None)
+    check(set(data) == {"version", "work_id", "phase", "plan", "checks",
+                        "history", "impact", "novelty", "capture"})
+    check(type(data["version"]) is int and data["version"] == 1)
+    e = data["capture"]
+    check(data["work_id"] == e["work_id"] and isinstance(e["work_id"], str) and e["work_id"])
+
+    def skip(reason):
+        return dict(version=1, status="skipped", reason=reason)
+
+    if data["phase"] != "complete":
+        return skip("not_complete")
+    if data["history"] != "none":
+        return skip("previous")
+    check(all(re.fullmatch("[0-9a-f]{64}", key) for key in args.seen))
+    if data["novelty"] != "new":
+        return skip("not_new")
+    if data["impact"] not in ("investigation", "implementation"):
+        return skip("low_value")
+
+    plan, checks = data["plan"], data["checks"]
+    check(type(plan) is list and type(checks) is dict and len(plan) <= 128)
+    if (not plan or any(not isinstance(k, str) or not k.isprintable() or not k.strip()
+                           or k != k.strip() or len(k) > 80 for k in plan)
+            or len(set(plan)) != len(plan) or set(plan) != set(checks)):
+        return skip("coverage")
+    # Exactly one planned check delegates to capture-v1's actual report or note.
+    # The other checks describe this run only. Never promote them to stored evidence.
+    check(list(checks.values()).count("capture") == 1)
+    started = datetime.fromisoformat(e["experience"]["started"].replace("Z", "+00:00"))
+    now = datetime.now(timezone.utc)
+    for item in checks.values():
+        if item == "capture":
+            continue
+        if (type(item) is not dict or set(item) != {"result", "source", "observed_at"}
+                or item["result"] != "passed" or item["source"] != "agent_observed"
+                or not started <= datetime.fromisoformat(item["observed_at"].replace("Z", "+00:00")) <= now):
+            return skip("coverage")
+
+    import omc_verification as v
+    work_id = e["work_id"]
+    check(not v.sensitive(work_id) and not _unsafe_lesson(work_id))
+    check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", work_id))
+    if not _completion_coverage(root, work_id, plan):
+        return skip("coverage")
+    # Keep the existing capture/WIP identifier contract and distinguish case.
+    if any(ch.isupper() for ch in work_id):
+        e = dict(e, work_id=_record_digest(["completion-work-v1", work_id]))
+
+    # Suppress any previous offer for this work, even if the new draft has a
+    # different key. Existing duplicate, evidence and approval checks still run.
+    import omc_context_save as w
+    latest = w._wip_path(root)
+    for which, path in (("latest", latest), ("previous", w._previous_path(latest))):
+        if os.path.lexists(path):
+            memo = _experience_selected_wip(root, which)
+            if memo.get("proposed_work_id") == e["work_id"] and memo.get("proposed_key"):
+                return skip("previous")
+    # One completion offer per project and task, even when the draft changes.
+    # Regular capture keeps its per-experience key and approval digest.
+    offer = _record_digest(["completion-offer-v1", str(root), work_id])
+    if offer in args.seen:
+        return dict(version=1, status="duplicate")
+    result = _capture_prepare(root, args, e)
+    if result["status"] == "candidate":
+        result["offer_key"] = offer
+    return result
+
+
 def _capture(root, args):
     import omc_verification as v
     from omc_state import _lock_path, _omc_lock, _status_read_bytes
 
-    raw = sys.stdin.buffer.read(16385)
-    _experience_require(len(raw) <= 16384)
+    completion = getattr(args, "completion", False)
+    limit = 65536 if completion else 16384
+    raw = sys.stdin.buffer.read(limit + 1)
+    _experience_require(len(raw) <= limit)
     e = v.decode_object(raw.decode())
+    if completion:
+        return _completion_preview(root, args, e)
     readonly = getattr(args, "status", None) is not None
     if readonly:
         _experience_require(args.recover is None)
@@ -2600,6 +2710,16 @@ def main() -> int:
     mode = capture.add_mutually_exclusive_group()
     mode.add_argument("--approve", metavar="DIGEST")
     mode.add_argument("--status", metavar="DIGEST", help="Read-only replay of an existing operation")
+    capture.add_argument("--completion", action="store_true", help=(
+        "completion-v1: read-only final check. stdin {version:1,work_id,phase:complete,"
+        "history:none,novelty:new,impact:investigation|implementation,plan:[check IDs],"
+        "checks:{one ID:capture, other IDs:{result:passed,source:agent_observed,observed_at:ISO}},"
+        "capture:original capture-v1 object}. Use the actual full plan and outcomes. "
+        "Use the original work ID (1-64 ASCII letters, digits, _ or -, alphanumeric start). "
+        "Use 1-128 unique printable check labels (1-80 characters, no outer spaces), "
+        "one per command or gate, not per test. UTF-8 envelope limit 65536 bytes. "
+        "Pass this task's prior offer_key via --seen. Only candidate.fields can be "
+        "submitted to regular capture after explicit approval."))
     capture.add_argument("--recover", metavar="RECOVERY_DIGEST")
     capture.add_argument("--seen", action="append", default=[])
     propose = sub.add_parser("propose", help="Read a candidate JSON object from stdin")
