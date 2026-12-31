@@ -416,6 +416,9 @@ jobs:
           start=$(python3 -c "$DOCS_CLOCK")
           trap 'echo "ms=$(( $(python3 -c "$DOCS_CLOCK") - start ))" >> "$GITHUB_OUTPUT"' EXIT
           python3 -B scripts/omc_test_suite.py ci-docs
+      - name: Test documentation routing even when guide checks are skipped
+        if: ${{ !cancelled() }}
+        run: python3 -B .github/test_docs_ci.py -v
       - name: Report documentation time including setup
         if: always()
         env:
