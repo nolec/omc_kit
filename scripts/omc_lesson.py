@@ -1517,19 +1517,113 @@ def _focus_products(text):
     return {re.sub(r"[\s_-]+", " ", m.group().casefold()) for m in _FOCUS_PRODUCT.finditer(text)}
 
 
+_LOAD_SIGNAL = re.compile(
+    r"초기\s*(?:로[드딩]|요청|성능|지연)|(?:원격\s*모듈|에디터|번들|스크립트|JS).{0,16}(?:로[드딩]|전송|요청|다운로드|불러|의존|용량|느려|느림)|"
+    r"(?:로[드딩]|전송량|번들|차단\s*시간).{0,12}(?:늘|느|지연|증가|줄|크기|개선)|(?:불필요|과도).{0,16}(?:번들|로[드딩]|전송)|메인\s*스레드\s*차단",
+    re.I,
+)
+
+
+_TRANSFER_WORDS = re.compile(r"내려\s*(?:받|오|와|온)|딸려\s*(?:오|와|온)|같이\s*받아|다운\s*받|가져오|불러오")
+_LOAD_FAILURE = re.compile(
+    r"(?<!\d)(?:40[01349]|5\d\d)(?!\d|\s*(?i:ms|kb|mb|gb))|권한|인증|접근\s*거부|실패|오류|에러|안\s*(?:열|뜨|보|되)|타임아웃|timeout|forbidden",
+    re.I,
+)
+_LOAD_ASSET = re.compile(r"이미지|썸네일|폰트|동영상|아이콘|사진|image|font|video", re.I)
+
+
+def _load_compatible(symptom, query):
+    if not _LOAD_SIGNAL.search(symptom):
+        return True
+    if _LOAD_FAILURE.search(query) and not _LOAD_FAILURE.search(symptom):
+        return False
+    if _LOAD_ASSET.search(query) and not _LOAD_ASSET.search(symptom):
+        return False
+    if _LOAD_SIGNAL.search(query):
+        return True
+    # A transfer verb is a symptom only when the requested resource also matches.
+    resource = re.compile(r"에디터|editor|번들|스크립트|원격\s*모듈|\bjs\b", re.I)
+    return bool(_TRANSFER_WORDS.search(query) and resource.search(query) and resource.search(symptom))
+
+
+def _linked_review(root, identity, records):
+    """Only expose a validated reference and current comparison, never note content."""
+    check = _experience_require
+    targets = [
+        (p, b)
+        for p, (b, _, retired) in records.items()
+        if not retired and _record_digest([p.name, b]) == identity
+    ]
+    if not targets:
+        return None
+    target, body = targets[0]
+    area = root / _CAPTURE_DIR
+    try:
+        check(area.resolve() == area and (not area.exists() or area.is_dir()))
+        links = []
+        for file in area.glob("link-*.json"):
+            row = _capture_read(file)
+            if row["target"] != target.relative_to(root).as_posix():
+                continue
+            op = row["job"]["operation_id"]
+            check(re.fullmatch("[0-9a-f]{64}", op) and file.name == "link-" + op + ".json")
+            check(row["version"] == 1 and row["project"] == _record_digest(str(root)))
+            check(row["job"] == _capture_read(area / ("job-" + op + ".json")))
+            check(
+                row["job"]["destination"] == row["target"]
+                and row["sha256"] == hashlib.sha256(body.encode()).hexdigest()
+            )
+            proof = row["proof"]
+            check(re.fullmatch("note:[0-9a-f]{32}", proof["ref"]))
+            snap = _experience_snapshots(root)
+            (resolved,) = snap.resolve_many([proof])
+            view = resolved["view"]
+            # Recheck the same binding required when the experience was captured.
+            fields = records[target][1]
+            check(view["target"] == fields["symptom"] and view["action"] == fields["rule"])
+            check(view["source"] == "agent_observed" and view["environment"] != "unknown")
+            check(resolved["next"] == "check_environment" and view["result"] == "passed")
+            check(set(view["paths"]) == set(row["files"]) and view["files_since_record"] == "unchanged")
+            check(all(_fingerprint(root, p) == v for p, v in row["files"].items()))
+            links.append(
+                dict(ref=proof["ref"], files="unchanged", next="check_environment", can_apply=False)
+            )
+        check(len(links) <= 1)
+        return links[0] if links else None
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, OSError, RuntimeError):
+        return dict(next="recheck", can_apply=False)
+
+
+def _inspect_record(out, root, meta, key, detail, records):
+    out["untrusted_detail"] = detail
+    if meta["kind"] == "lesson" and records:
+        review = _linked_review(root, key, records)
+        if review is not None:
+            out["verification_review"] = review
+
+
 def _focus_score(query, paths, meta, detail):
     """Score only primary fields. Preserve raw symbol boundaries before tokenization."""
     if meta.get("match") == "reference":
         return None
-    text = " ".join(str(detail.get(k, "")) for k in
-                    ("title", "symptom", "tags", "decision", "scope", "reason"))
+    text = " ".join(
+        str(detail.get(k, "")) for k in ("title", "symptom", "tags", "decision", "scope", "reason")
+    )
+
     def symbols(s):
-        return {t.casefold() for t in re.findall(r"[\w]+", unicodedata.normalize("NFKC", s))
-                if len(t) >= 4 and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]+", t)
-                and ("_" in t or re.search(r"[a-z][A-Z]|[A-Za-z]\d", t))}
+        return {
+            t.casefold()
+            for t in re.findall(r"[\w]+", unicodedata.normalize("NFKC", s))
+            if len(t) >= 4
+            and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]+", t)
+            and ("_" in t or re.search(r"[a-z][A-Z]|[A-Za-z]\d", t))
+        }
+
     def codes(value):
         return set(re.findall(r"(?<![A-Za-z0-9_])[A-Z]{2,8}\d{3,8}(?![A-Za-z0-9_])", value))
+
     query, text = (unicodedata.normalize("NFKC", value) for value in (query, text))
+    original_query = query
     stems = {unicodedata.normalize("NFKC", Path(p).stem).casefold() for p in paths}
     stems.update(m[1].casefold() for m in _FOCUS_FILE.finditer(query))
     query = _FOCUS_FILE.sub(" ", query)
@@ -1543,13 +1637,38 @@ def _focus_score(query, paths, meta, detail):
     exact = (shared - components) | (codes(query) & codes(text))
     if query.strip().casefold() in shared and not query.strip().endswith(("Panel", "Drawer", "View")):
         exact.add(query.strip().casefold())
+    # Explicit identifier-only lookups remain available, including compound queries.
+    # In prose it provides scope, never the symptom itself.
+    explicit = original_query.split()
+    report = re.fullmatch(r"([A-Z]{2,8}\d{3,8})[이가]\s*발생(?:합니다|했습니다|해요|했어요)[.!]?", original_query.strip())
+    if report and report[1] in codes(text):
+        return (3, 1)
+    if (
+        exact
+        and explicit
+        and all(word.casefold() in shared or (word.isupper() and word in text.split()) for word in explicit)
+    ):
+        return (3, len(exact))
+    if exact:
+        query = re.sub(r"[A-Za-z_][A-Za-z0-9_]*", lambda m: " " if m[0].casefold() in shared else m[0], query)
+    # A shared UI surface does not explain an unrelated fault.
+    symptom = detail.get("symptom") or ""
+    if not _load_compatible(symptom, original_query):
+        return None
     terms = _focus_terms(query)
     hit = terms & _focus_terms(text)
     path_match = bool(set(paths).intersection(detail.get("paths", [])))
-    if exact:
-        return (3, len(exact))
     if terms & _FOCUS_STYLE and not hit & _FOCUS_STYLE:
         return None
+    if _LOAD_SIGNAL.search(symptom) and _TRANSFER_WORDS.search(original_query):
+        # Require both the transfer behaviour and a shared resource.
+        resources = re.compile(r"에디터|editor|번들|스크립트|원격 모듈|javascript", re.I)
+
+        def subjects(value):
+            return {w.casefold().replace("editor", "에디터") for w in resources.findall(value)}
+
+        if subjects(original_query) & subjects(symptom):
+            return (2 if scoped or product or path_match else 1, len(hit))
     phrases = _focus_phrases(query) & _focus_phrases(text)
     if phrases:
         return (2 if path_match or scoped or product else 1, len(phrases) + len(hit - _FOCUS_UI))
@@ -1576,7 +1695,7 @@ def _focus_score(query, paths, meta, detail):
     return None
 
 
-def _focus_view(result, args, paths, stamp, ranked, historical):
+def _focus_view(result, args, paths, stamp, ranked, historical, root=None, records=None):
     _experience_require(not args.wip)
     query = args.query or ""
     choices = []
@@ -1609,7 +1728,7 @@ def _focus_view(result, args, paths, stamp, ranked, historical):
         out["matches"].append(dict(meta, key=key))
         out["omitted"] -= 1
         if (args.inspect if origin == "regular" else getattr(args, "inspect_history", None)) == key:
-            out["untrusted_detail"] = detail
+            _inspect_record(out, root, meta, identity, detail, records)
     if args.inspect is not None or getattr(args, "inspect_history", None) is not None:
         _experience_require(selected and "untrusted_detail" in out)
     return result
@@ -1696,12 +1815,12 @@ def _experience_recall(root, args):
         pool = []
         if extended:
             result["history"] = _history_view(root, tokens, stamp, before, records, candidates, sources, issues, None, pool)
-        return _focus_view(result, args, paths, stamp, ranked, pool)
+        return _focus_view(result, args, paths, stamp, ranked, pool, root, records)
     for meta, key, record in ranked[:3]:
         handle = _record_digest([stamp, meta["kind"], key])
         result["matches"].append(dict(meta, key=handle))
         if args.inspect == handle:
-            result["untrusted_detail"] = record
+            _inspect_record(result, root, meta, key, record, records)
     _experience_require(args.inspect is None or "untrusted_detail" in result)
     if extended:
         result["history"] = _history_view(root, tokens, stamp, before, records, candidates, sources, issues, inspect_history)
