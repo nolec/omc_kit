@@ -371,3 +371,75 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/omc_test_suite.py ci-judge
+
+  docs:
+    name: Documentation contracts (full CI separate)
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DOCS_CLOCK: import time; print(time.monotonic_ns() // 1000000)
+    steps:
+      - name: Start documentation job clock
+        run: python3 -c "$DOCS_CLOCK" > "$RUNNER_TEMP/omc-docs-start"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Classify changes without altering full CI
+        id: scope
+        run: |
+          start=$(python3 -c "$DOCS_CLOCK")
+          trap 'echo "ms=$(( $(python3 -c "$DOCS_CLOCK") - start ))" >> "$GITHUB_OUTPUT"' EXIT
+          python3 -B .github/docs_ci.py classify
+      - name: Install documentation check dependencies
+        id: install
+        if: steps.scope.outputs.docs_affected != 'false'
+        run: |
+          start=$(python3 -c "$DOCS_CLOCK")
+          trap 'echo "ms=$(( $(python3 -c "$DOCS_CLOCK") - start ))" >> "$GITHUB_OUTPUT"' EXIT
+          python3 -m pip install -r scripts/requirements-ci.txt Markdown==3.4.4
+      - name: Check local links and command options
+        id: links
+        if: steps.scope.outputs.docs_affected != 'false'
+        run: |
+          start=$(python3 -c "$DOCS_CLOCK")
+          trap 'echo "ms=$(( $(python3 -c "$DOCS_CLOCK") - start ))" >> "$GITHUB_OUTPUT"' EXIT
+          python3 -B .github/docs_ci.py check
+      - name: Run documentation contracts
+        id: contracts
+        if: steps.scope.outputs.docs_affected != 'false'
+        run: |
+          start=$(python3 -c "$DOCS_CLOCK")
+          trap 'echo "ms=$(( $(python3 -c "$DOCS_CLOCK") - start ))" >> "$GITHUB_OUTPUT"' EXIT
+          python3 -B scripts/omc_test_suite.py ci-docs
+      - name: Report documentation time including setup
+        if: always()
+        env:
+          AFFECTED: ${{ steps.scope.outputs.docs_affected }}
+          ONLY: ${{ steps.scope.outputs.docs_only }}
+          CLASSIFY: ${{ steps.scope.outcome }} ${{ steps.scope.outputs.ms }}
+          INSTALL: ${{ steps.install.outcome }} ${{ steps.install.outputs.ms }}
+          LINKS: ${{ steps.links.outcome }} ${{ steps.links.outputs.ms }}
+          CONTRACTS: ${{ steps.contracts.outcome }} ${{ steps.contracts.outputs.ms }}
+        run: |
+          elapsed=unknown
+          if [[ -f "$RUNNER_TEMP/omc-docs-start" ]]; then
+            elapsed=$(( $(python3 -c "$DOCS_CLOCK") - $(cat "$RUNNER_TEMP/omc-docs-start") ))
+          fi
+          {
+            echo '### Documentation checks (full CI reported separately)'
+            echo "Affected: ${AFFECTED:-unknown}, docs only: ${ONLY:-unknown}"
+            echo
+            echo '| Phase | Outcome and measured ms |'
+            echo '|---|---|'
+            echo "| classify | $CLASSIFY |"
+            echo "| install | $INSTALL |"
+            echo "| links and options | $LINKS |"
+            echo "| contracts | $CONTRACTS |"
+            echo
+            echo "First step to summary: $elapsed ms (excludes queue and teardown, not billed cost)."
+          } >> "$GITHUB_STEP_SUMMARY"

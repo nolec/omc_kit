@@ -690,6 +690,8 @@ def ci_compare(reference, assignments, groups, *, receipts, collection_only=Fals
 
 
 DOC_TESTS = (
+    "scripts/test_omc_quickstart_and_cursor_sync.py",
+    "scripts/test_omc_lesson_skill_contract.py",
     "scripts/test_omc_current_state_evidence.py",
     "scripts/test_automatic_model_routing_roadmap.py",
     "scripts/test_omc_claude_incremental_value.py::test_runbook_and_current_docs_preserve_claim_boundaries",
@@ -728,9 +730,42 @@ def ci_docs():
             if key not in DOC_TESTS and (references(fn) or any(
                     isinstance(item, ast.Name) and item.id in aliases for item in ast.walk(fn))):
                 print("Review README test coverage:", key, file=sys.stderr)
-    return subprocess.call([sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider",
-                            "-q", *DOC_TESTS])
+    return subprocess.call([sys.executable, "-B", "-c",
+                            "from scripts.omc_test_suite import run_doc_contracts; "
+                            "raise SystemExit(run_doc_contracts())"])
 
+
+def run_doc_contracts():
+    import pytest
+
+    class Contracts:
+        def __init__(self):
+            self.nodes = []
+            self.events = []
+
+        def pytest_collection_finish(self, session):
+            self.nodes = [item.nodeid for item in session.items]
+
+        def pytest_runtest_logreport(self, report):
+            self.events.append(dict(nodeid=report.nodeid, when=report.when, seconds=report.duration,
+                                    outcome=report.outcome, xfail=hasattr(report, "wasxfail"), reason=None))
+
+    contracts = Contracts()
+    status = pytest.main(["--rootdir=.", "-p", "no:cacheprovider", "-q", *DOC_TESTS],
+                         plugins=[contracts])
+    if status:
+        return int(status)
+    check_doc_contracts(contracts.nodes, contracts.events)
+    return 0
+
+
+def check_doc_contracts(nodes, events):
+    expected = json.loads(CI_MANIFEST.read_bytes())["unit"]["files"]
+    modules = {path: expected[path] for path in DOC_TESTS if "::" not in path}
+    specific = {path for path in DOC_TESTS if "::" in path}
+    require_ci(specific <= set(nodes), "missing documentation contract")
+    check_files([ci_id(node) for node in nodes if node not in specific], modules)
+    ci_results(dict(selected=nodes, reports=events, exit_code=0, deselected=0))
 
 
 def ci_assignment(nodes):
