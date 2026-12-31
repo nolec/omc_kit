@@ -17,6 +17,37 @@ python3 scripts/omc_doctor.py --target "$target"
 - 감사 결과의 `verification_status`, `source_freshness_status`, `quality_gate_readiness`를 각각 확인합니다. 설치 영수증 검사, 원본과의 동기화, 게이트 준비 여부는 서로 다른 판단입니다.
 - 기존 영수증과 로컬 수정이 충돌하면 차이를 먼저 확인합니다. 기본 설치에서 세션 초기화나 Git 훅 활성화를 전제로 하지 않습니다.
 
+## 경험 검색 운영
+
+공개 Kit의 범위는 프로젝트 지침과 스킬, 로컬 CLI입니다. 별도 파일럿에서 쓰는 세션 연결·실행 영수증 기반 누락 감시·주기적인 효과 분석은 공개판의 설치 요구 사항이나 점검 항목에 포함되지 않습니다.
+
+1. **설치 지침** — 새로 생성한 `AGENTS.md`에는 경험 조회와 검증 메모 안내가 들어갑니다. 기존 파일에 추가하려면 지침 충돌을 확인하고 원본 Kit에서 `python3 scripts/install.py --target "$target" --with-experience-guidance`로 명시적으로 재설치합니다. 기존 파일이 필요하며 자동 업데이트와 함께 쓸 수 없습니다. 설치 후 엄격 감사를 다시 실행하세요.
+2. **호출 확인** — 대상 프로젝트에서 아래 도움말과 실제 실행 기록을 확인합니다. 지침을 읽었다는 사실만으로 검색 성공을 판정하지 않습니다. 기본 설치에 새 훅을 추가할 필요는 없습니다.
+
+```bash
+python3 scripts/omc_lesson.py recall --help
+python3 scripts/omc_lesson.py capture --help
+```
+
+| 조회 결과 | 운영 판단 |
+|---|---|
+| `matches` 또는 `history.matches` | 조회 인자를 유지하고 일반 항목은 `--inspect KEY`, 과거 자료는 `--inspect-history KEY`로 확인합니다. |
+| `no_match` | 조건에 맞는 기록이 없습니다. 검색 자체가 실행되지 않은 경우와 구분합니다. |
+| `incomplete`, `unavailable`, 키 불일치 | 경고와 출처를 확인합니다. 불확실한 자료를 적용하거나 다른 조회로 검증을 우회하지 않습니다. |
+| 명시적 실험 `--focus` | `selected`만 상세 검토합니다. `ambiguous`는 동점, `suppressed`는 후보가 있으나 추천 보류, `no_match`는 후보 없음입니다. 선택 결과도 실행 권한을 부여하지 않습니다. |
+
+## 경험 저장과 복구
+
+대상 프로젝트 루트에서 `$omc-lesson`과 설치본의 `capture --help`를 기준으로 진행합니다. 아래 인자는 모두 `python3 scripts/omc_lesson.py capture` 뒤에 붙입니다. 각 단계에서 같은 프로젝트와 동일한 입력 JSON을 표준 입력으로 사용하세요.
+
+| 단계 | 확인할 내용 |
+|---|---|
+| 미리보기 | 승인 옵션 없이 실행합니다. `scope=note+experience`는 직접 확인한 보고서를 포함합니다. `scope=experience`는 기존 메모를 `experience.ref`의 `note:ID`로 지정하고 보고서를 생략합니다. |
+| 승인 | `candidate`일 때만 전체 필드와 근거, 부분 저장 가능성을 보여줍니다. 다음 응답에서 범위를 명시적으로 승인받은 뒤 `--approve DIGEST`에 후보의 `digest`를 사용합니다. |
+| 상태 확인 | `review` 또는 중단 후에는 쓰기를 반복하지 않습니다. `--status DIGEST`에 원래 승인 지문을 전달합니다. `operation_id`와 승인 지문을 혼용하지 마세요. |
+| 복구 | 완료된 단계와 남은 단계를 확인합니다. `recovery_digest`가 있고 미완료 범위를 다시 승인받은 경우에만 `--approve DIGEST --recover RECOVERY_DIGEST`를 사용합니다. |
+| 보류 | 거절·무응답·중복·차단·근거 불일치 시 중단합니다. 이미 저장된 메모를 지우거나 다른 명령으로 재제안하지 않습니다. |
+
 ## 품질 게이트
 
 이 절부터 명령은 **설치 프로젝트 루트**에서 실행합니다. Kit 자체의 출하 검사는 [별도 계약](quality_gate_contract.md)을 따릅니다.
@@ -74,6 +105,6 @@ python3 scripts/omc.py state status --target .
 
 ## 인계와 검증 이력
 
-기본 WIP에는 남은 작업과 차단 사유를 기록합니다. 검증 위치만 필요하면 ID를 메모에 적고, 검증 판정까지 필요하면 [검증 참조](../README.md#WIP에-검증-참조-저장)를 사용합니다. 실패 후 재검증한 경우 두 결과를 함께 남깁니다.
+기본 WIP에는 남은 작업과 차단 사유를 기록합니다. 검증 위치만 필요하면 ID를 메모에 적고, 검증 판정까지 필요하면 [검증 참조](../README.md#wip에-검증-참조-저장)를 사용합니다. 실패 후 재검증한 경우 두 결과를 함께 남깁니다.
 
 로컬 검증 기록에는 실행 시점, 대상 버전과 변경 상태, 설정 해시, 필수 항목별 결과, 미실행·예상 실패와 남은 차단 사유를 남깁니다. 사용자 경로와 원본 로그는 공개 문서에서 제외합니다. [릴리스 이력](../README.md#로드맵)의 수치만으로 현재 설치 상태를 판단하지 않습니다.

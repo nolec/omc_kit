@@ -2,20 +2,21 @@
 
 ## Codex에서 Superpowers와 함께 시작하기
 
-Codex에서 Superpowers로 작업을 시작하고 계획·구현·검증을 진행합니다. OMC가 설치된 프로젝트 루트에서는 필요한 순간에 아래 기능을 직접 호출합니다.
+Codex에서 Superpowers로 작업을 시작하고 계획·구현·검증을 진행합니다. OMC가 설치된 프로젝트 루트에서는 프로젝트 지침에 따라 경험을 조회하거나 아래 기능을 직접 호출할 수 있습니다.
 
 | 필요한 때 | OMC 기능 |
 |---|---|
 | 작업을 시작하거나 다시 열었을 때 | `python3 scripts/omc.py state status --target .`로 상태를 조회합니다. Superpowers 계획 원장이 있으면 `--superpowers-ledger`에 경로를 지정할 수 있습니다. |
 | 커밋하기 전에 요청 범위를 확인할 때 | `python3 scripts/omc.py scope-check --target . --expected-path scripts/example.py`로 요청 경로와 staged 경로를 비교합니다. |
 | 기존 검증에서 빠진 UI 확인 항목을 찾을 때 | Codex에서 `$omc-qa`를 호출하고 기존 테스트 결과와 실행 환경을 함께 전달합니다. |
+| 증상과 관련된 교훈·결정을 확인할 때 | `$omc-lesson`에 증상과 파일을 알려 주세요. [검색부터 검증과 저장 승인까지](omc_quickstart.md#버그-한-건으로-경험-재사용하기)를 참고하세요. |
 | 프로젝트 교훈을 찾을 때 | `python3 scripts/omc_lesson.py --target . search "키워드"`를 실행합니다. |
 
 OMC는 Codex Agent Skills와 공통 CLI를 지원합니다. Claude Code·Gemini CLI·Antigravity·Cursor 전용 설치 지원은 종료됐습니다. 명령별 판정 기준은 [OMC Quickstart](omc_quickstart.md)를 참고하세요.
 
 ## 핵심 원칙
 
-- 자동 세션 훅은 비활성이며 필요한 상태 조회와 교훈 검색은 명시적으로 실행합니다.
+- 자동 세션 훅은 비활성입니다. 지침에 따른 검색은 에이전트가 실행하며, 조회가 필요하면 직접 요청하세요. 저장 제안은 명시적으로 승인해야 기록됩니다.
 - 기본 정책은 `.omc/policy.json`의 `enforce_confirm=true`입니다.
 - 최신 OMC 세션이 confirmed 되기 전에는 실행 가드가 상태 변경 명령을 차단합니다.
 - 상태 압축은 사용자가 승인한 작업공간에서 명시적으로 실행합니다.
