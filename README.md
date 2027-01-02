@@ -17,16 +17,55 @@
 
 ## 설치
 
-Git과 Python을 준비하세요. Kit의 CI는 Python 3.11을 사용합니다. 아래 첫 줄의 경로를 실제 프로젝트의 절대 경로로 바꾸고, 대상 프로젝트 밖에서 실행하세요.
+macOS·Linux에서 Git과 Python 3.11을 준비하세요. **Kit 원본**은 설치와 업데이트에 계속 쓰므로 **대상 프로젝트** 밖에 보관하세요. 아래 세 방법 중 하나를 선택합니다.
+
+### Git으로 받기
 
 ```bash
-target=/absolute/path/to/your-project
-git clone https://github.com/nolec/omc_kit.git
+git clone --depth 1 https://github.com/nolec/omc_kit.git
 cd omc_kit
+```
+
+<details>
+<summary>용량을 줄이려면 · 설치용 Git 복제</summary>
+
+기본 설치에 필요하지 않은 비교 대시보드만 제외합니다. 전체 대시보드를 열거나 Kit 자체를 개발할 때는 위의 일반 복제를 사용하세요.
+
+```bash
+git clone --depth 1 --filter=blob:none --no-checkout https://github.com/nolec/omc_kit.git
+cd omc_kit
+git sparse-checkout set --no-cone '/*' '!/docs/comparison-dashboard/'
+git checkout main
+```
+
+나중에 전체 파일이 필요하면 Kit 루트에서 `git sparse-checkout disable`을 실행합니다.
+
+</details>
+
+### ZIP으로 받기
+
+[GitHub main ZIP 다운로드](https://github.com/nolec/omc_kit/archive/refs/heads/main.zip) 후 압축을 풉니다. 한글 파일명에서 압축 해제가 중단된다면 다운로드한 폴더에서 아래 명령으로 빈 폴더에 다시 풉니다. Git 이력은 포함되지 않습니다.
+
+```bash
+python3 -m zipfile -e omc_kit-main.zip ./omc-download
+cd omc-download/omc_kit-main
+```
+
+### 프로젝트에 설치하기
+
+Kit 루트에서 실행합니다. 첫 줄은 이미 존재하는 프로젝트 루트로 바꾸세요. 전용 가상환경을 사용하면 대상 프로젝트의 Python 패키지를 변경하지 않습니다.
+
+```bash
+target="/absolute/path/to/your-project"
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
 python3 scripts/install.py --target "$target"
 python3 scripts/omc_install_audit.py --strict --json "$target"
 python3 scripts/omc_doctor.py --target "$target"
 ```
+
+새 터미널에서는 `source /path/to/omc_kit/.venv/bin/activate`로 같은 환경을 활성화하세요. Codex에서도 상태 조회와 검증에 이 환경의 Python을 사용합니다. `No module named 'cryptography'`가 나오면 Kit 루트에서 가상환경과 의존성 설치를 다시 확인하세요. 테스트용 CI 패키지는 필요하지 않습니다.
 
 설치 감사에서는 관리 파일의 무결성, 설치 원본과의 동기화, 프로젝트 품질 게이트 준비 여부를 각각 확인합니다. 기존 프로젝트의 훅 설정은 보존합니다. 기본 설치는 자동 Git 훅 활성화나 세션 초기화를 요구하지 않습니다.
 
@@ -39,7 +78,10 @@ cd "$target"
 python3 scripts/omc.py version --target .
 python3 scripts/omc.py state status --target .
 python3 scripts/omc_quality_gate.py --target . status
+python3 scripts/omc_lesson.py recall --task bug --query "결제 재시도"
 ```
+
+`version`에서 설치 버전과 원본을 확인합니다. 새 프로젝트에서는 교훈 검색 결과가 `no_match`일 수 있습니다. 상태 파일이 없어 Doctor가 `not initialized`를 표시하면 작업 상태를 사용하기 전에 대상 루트에서 `python3 scripts/omc.py state init --target .`을 실행하세요. 이 명령은 상태 파일을 생성합니다.
 
 - 프로젝트 규칙은 `AGENTS.md`, 개발 원칙과 팀 규칙은 `ETHOS.md`와 `CONVENTIONS.md`에서 확인하세요. 설치 후 프로젝트를 Codex에서 새로 엽니다.
 - 게이트가 `unconfigured`이면 [프로젝트별 검사 설정](docs/omc_quality_gates.md)을 따르세요. `approval_stale`이면 근거 파일의 변경을 검토합니다. `ready`는 실행 준비 상태입니다. 승인된 검사 실행과 결과 판정은 [품질 게이트 운영 절차](docs/operations.md#품질-게이트)를 따릅니다.

@@ -4,6 +4,24 @@
 
 ## 설치와 상태 확인
 
+[Git 복제 또는 ZIP 설치](https://github.com/nolec/omc_kit#설치)에서 만든 Kit의 가상환경을 활성화하세요. 아래 `setup`은 설치 목록 등록을 함께 사용하는 경로입니다. 기본 설치에는 `scripts/install.py`를 사용합니다.
+
+### 원본 업데이트
+
+Git 복제본은 Kit 루트에서 변경 사항을 확인하고 `git pull --ff-only`로 갱신합니다. ZIP은 새 폴더에 풀고 기존 원본을 보존합니다. 새 원본에 가상환경이 없으면 `python3 -m venv .venv`로 만드세요. 다음 명령은 갱신한 Kit에서 실행합니다.
+
+```bash
+target="/absolute/path/to/your-project"
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
+python3 scripts/install.py --target "$target" --auto-update
+python3 scripts/omc_install_audit.py --strict --json "$target"
+```
+
+충돌이 표시되면 강제 덮어쓰기 전에 변경 파일을 확인합니다. ZIP 원본 경로가 바뀌었다면 새 Kit에서 일반 재설치 후 대상 프로젝트의 `.omc/install-source.json`과 버전을 확인하세요.
+
+### 설치 목록 등록과 점검
+
 원본 저장소에서 대상 경로를 지정합니다. 첫 줄의 경로는 실제 프로젝트 루트로 바꾸세요. 이미 설치한 곳을 점검만 한다면 두 번째 줄은 건너뜁니다.
 
 ```bash

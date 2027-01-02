@@ -1,5 +1,7 @@
 # OMC Kit Quickstart
 
+처음 사용하는 경우 [Git 또는 ZIP으로 설치](https://github.com/nolec/omc_kit#설치)한 뒤 Kit의 Python 가상환경을 활성화하고 대상 프로젝트로 이동하세요.
+
 ## Codex에서 Superpowers와 함께 시작하기
 
 이 가이드는 Superpowers로 계획·구현·검증을 진행하는 Codex 프로젝트를 기준으로 합니다. 작업 요청은 Superpowers 흐름에서 시작하고, 프로젝트 지침에 따라 관련 경험을 조회하거나 아래처럼 스킬을 직접 지정할 수 있습니다. 명령은 OMC가 설치된 프로젝트 루트에서 실행합니다.

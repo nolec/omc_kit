@@ -1,5 +1,7 @@
 # OMC Quickstart KR
 
+처음 사용하는 경우 [Git 또는 ZIP으로 설치](https://github.com/nolec/omc_kit#설치)한 뒤 Kit의 Python 가상환경을 활성화하고 대상 프로젝트로 이동하세요.
+
 ## Codex에서 Superpowers와 함께 시작하기
 
 Codex에서 Superpowers로 작업을 시작하고 계획·구현·검증을 진행합니다. OMC가 설치된 프로젝트 루트에서는 프로젝트 지침에 따라 경험을 조회하거나 아래 기능을 직접 호출할 수 있습니다.

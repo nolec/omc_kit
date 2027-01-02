@@ -1,9 +1,10 @@
 # 새 프로젝트에 OMC 설치
 
-OMC 원본 체크아웃에서 대상 프로젝트에 설치합니다. 아래의 `$OMC_SOURCE`에는 원본 체크아웃의 실제 절대 경로를 지정하세요.
+Git 복제본 또는 GitHub ZIP을 푼 원본 폴더에서 대상 프로젝트에 설치합니다. [원본 다운로드와 가상환경 준비](https://github.com/nolec/omc_kit#설치)를 먼저 진행하세요. 아래의 `$OMC_SOURCE`에는 원본 체크아웃의 실제 절대 경로를 지정하세요.
 
 ```bash
 OMC_SOURCE=/path/to/omc_kit
+source "$OMC_SOURCE/.venv/bin/activate"
 python3 "$OMC_SOURCE/scripts/install.py" --target /path/to/new-project
 cd /path/to/new-project
 python3 scripts/omc_doctor.py --target .
